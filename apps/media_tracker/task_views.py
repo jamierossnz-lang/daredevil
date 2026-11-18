@@ -21,6 +21,12 @@ TASK_REGISTRY = {
         'icon': 'fa-hard-drive',
         'color': 'yellow',
     },
+    'remove_malware_downloads': {
+        'label': 'Blocklist Fake Downloads',
+        'description': 'Find queued releases that contain a program (.exe, .scr …) instead of a video, blocklist them and have Sonarr/Radarr search for another release.',
+        'icon': 'fa-shield-virus',
+        'color': 'red',
+    },
     'generate_recommendations': {
         'label': 'For You: Recommendations',
         'description': 'Pull TMDB recommendations + similar titles for everything in Sonarr/Radarr and add new ones to the For You swipe deck.',

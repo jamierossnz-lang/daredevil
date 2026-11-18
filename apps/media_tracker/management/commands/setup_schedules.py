@@ -18,13 +18,15 @@ class Command(BaseCommand):
     help = 'Create default Celery Beat periodic tasks (and remove retired ones)'
 
     def handle(self, *args, **options):
-        every10m, _ = IntervalSchedule.objects.get_or_create(every=10, period=IntervalSchedule.MINUTES)
+        every5m,  _ = IntervalSchedule.objects.get_or_create(every=5,  period=IntervalSchedule.MINUTES)
+        every10m, _ =IntervalSchedule.objects.get_or_create(every=10, period=IntervalSchedule.MINUTES)
         every6h, _ = IntervalSchedule.objects.get_or_create(every=6,  period=IntervalSchedule.HOURS)
         daily,   _ = IntervalSchedule.objects.get_or_create(every=24, period=IntervalSchedule.HOURS)
 
         tasks = [
             ('Keep pages fast',                         'warm_caches',                 every10m),
             ('Check storage usage',                     'check_storage',               every6h),
+            ('Blocklist fake downloads',                'remove_malware_downloads',    every5m),
             # For You swipe deck — rebuilt daily (interval rather than a fixed clock time)
             ('Rebuild For You deck',                    'rebuild_for_you',             daily),
         ]
