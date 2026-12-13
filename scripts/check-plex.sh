@@ -46,11 +46,13 @@ findings=()
 
 # Files: what the image changes at start (including adding abc to the
 # graphics card's group), plus what the NVIDIA runtime adds: its libraries,
-# their library-path files and cache, and one symlink. Only root can write
-# to any of these in there; Plex runs as abc.
+# their library-path files and cache, one symlink, and (from toolkit 1.20)
+# a display profile. Only root can write to any of these in there; Plex runs
+# as abc.
 expected='^(/run|/app|/data|/defaults|/etc/(passwd|group|gshadow)-?|/etc/s6-overlay)(/|$)'
 nvidia='^/(usr|etc)/.*(nvidia|libcuda|libnvcuvid|libnvoptix)[^/]*$|^/usr/lib/firmware/nvidia(/|$)'
 nvidia+='|^/etc/ld\.so\.conf\.d/[^/]*nvcr[^/]*\.conf$|^/etc/ld\.so\.cache$|^/var/cache/ldconfig/aux-cache$|^/usr/lib64/libGLX_indirect\.so\.0$'
+nvidia+='|^/etc/nvidia/nvidia-application-profiles-rc\.d/10-container\.conf$'
 diff_lines="$(docker diff "$cid")"
 while IFS= read -r line; do
     kind="${line:0:1}" path="${line:2}"
