@@ -27,21 +27,9 @@ TASK_REGISTRY = {
         'icon': 'fa-shield-virus',
         'color': 'red',
     },
-    'generate_recommendations': {
-        'label': 'For You: Recommendations',
-        'description': 'Pull TMDB recommendations + similar titles for everything in Sonarr/Radarr and add new ones to the For You swipe deck.',
-        'icon': 'fa-layer-group',
-        'color': 'cyan',
-    },
-    'generate_anticipated': {
-        'label': 'For You: New & Anticipated',
-        'description': "Pull TMDB's Trending, New Releases, Coming Soon and Popular lists for movies and shows and add titles you haven't seen to the For You swipe deck.",
-        'icon': 'fa-fire',
-        'color': 'cyan',
-    },
     'rebuild_for_you': {
         'label': 'For You: Rebuild Deck',
-        'description': 'The nightly For You job: fresh recommendations, then trending picks, within the deck size set on the For You tab.',
+        'description': "The nightly For You job: reads what you've watched in Plex, follows TMDB's recommendations for what you liked, adds hidden gems and trending picks that fit, and picks a varied deck of the size set on the For You tab.",
         'icon': 'fa-wand-magic-sparkles',
         'color': 'cyan',
     },

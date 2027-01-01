@@ -294,6 +294,7 @@ def app_settings_view(request):
         ],
         'cfg': {
             'TMDB_API_KEY':        _get('TMDB_API_KEY'),
+            'ANTHROPIC_API_KEY':   _get('ANTHROPIC_API_KEY'),
             'REDIS_URL':           _get('REDIS_URL'),
             'TZ':                  _get('TZ', s.TIME_ZONE),
             'DEBUG':               _get('DEBUG', str(s.DEBUG)) == 'True',
@@ -330,6 +331,9 @@ def app_settings_save(request):
 
     if 'TMDB_API_KEY' in data:
         _set('TMDB_API_KEY', data['TMDB_API_KEY'].strip(), attr='TMDB_API_KEY')
+    if 'ANTHROPIC_API_KEY' in data:
+        # Read from .env on use (apps.discover.claude), so nothing to update live
+        _set('ANTHROPIC_API_KEY', data['ANTHROPIC_API_KEY'].strip())
     if 'REDIS_URL' in data:
         _set('REDIS_URL', data['REDIS_URL'].strip(), restart=True)
     if 'TZ' in data:

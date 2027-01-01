@@ -8,10 +8,9 @@ RETIRED_TASKS = (
     'check_movie_releases', 'refresh_movie_release_dates', 'cleanup_non_video_files',
     'remove_empty_folders', 'poll_download_progress', 'auto_search_queue',
     'sync_download_progress', 'search_and_download', 'sync_tvmaze_show', 'execute_file_move',
+    # Folded into rebuild_for_you, which builds the whole For You deck at once
+    'generate_recommendations', 'generate_anticipated',
 )
-# Still runnable by hand from Background Tasks, but no longer scheduled on
-# their own: run together they raced, so rebuild_for_you runs them in turn.
-UNSCHEDULED_TASKS = ('generate_recommendations', 'generate_anticipated')
 
 
 class Command(BaseCommand):
@@ -41,7 +40,7 @@ class Command(BaseCommand):
                 obj.save(update_fields=['interval'])
             self.stdout.write(f'  {"Created" if created else "Updated"}: {name}')
 
-        removed = PeriodicTask.objects.filter(task__in=RETIRED_TASKS + UNSCHEDULED_TASKS)
+        removed = PeriodicTask.objects.filter(task__in=RETIRED_TASKS)
         for obj in removed:
             self.stdout.write(f'  Removed: {obj.name}')
         removed.delete()

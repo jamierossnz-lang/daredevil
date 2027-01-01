@@ -3,28 +3,14 @@ from django.shortcuts import render, get_object_or_404
 from django.views.decorators.http import require_POST
 
 from apps.arr.http import json_body
+from config import env_file
 
+from .features import is_gem
 from .models import DiscoverDecision, DiscoverItem, DiscoverSettings
-
-# Deck order: two recommendations, then a trending pick, and so on
-RECS_PER_TRENDING = 2
 
 
 def swipe_deck(request):
     return render(request, 'discover/swipe.html')
-
-
-def _ordered_deck():
-    recs = sorted(DiscoverItem.objects.filter(source=DiscoverItem.Source.RECOMMENDATION),
-                  key=lambda i: (len(i.because), i.score), reverse=True)
-    trending = list(DiscoverItem.objects.filter(source=DiscoverItem.Source.ANTICIPATED).order_by('-score', '-added_at'))
-    deck = []
-    while recs or trending:
-        deck += recs[:RECS_PER_TRENDING]
-        del recs[:RECS_PER_TRENDING]
-        if trending:
-            deck.append(trending.pop(0))
-    return deck
 
 
 def deck_data(request):
@@ -43,7 +29,9 @@ def deck_data(request):
         'source': i.source,
         'source_title': i.source_title,
         'because': i.because,
-    } for i in _ordered_deck()]
+        'reason': i.reason,
+        'is_gem': is_gem(i.media_type, i.vote_count, i.vote_average),
+    } for i in DiscoverItem.objects.order_by('position', 'pk')]
     return JsonResponse({'items': data})
 
 
@@ -77,10 +65,12 @@ def _pick_trailer_key(results):
     return candidates[0].get('key')
 
 
-def _record_decision(item, direction):
+def _record_decision(item, direction, rating=None):
+    """Keep the swipe for good — with the card's title and features, which
+    is what the deck learns from (apps.discover.taste)."""
     DiscoverDecision.objects.update_or_create(
         tmdb_id=item.tmdb_id, media_type=item.media_type,
-        defaults={'direction': direction},
+        defaults={'direction': direction, 'rating': rating, 'title': item.title, 'features': item.features},
     )
 
 
@@ -102,6 +92,20 @@ def swipe_right(request, pk):
     return JsonResponse({'status': 'ok'})
 
 
+@require_POST
+def swipe_seen(request, pk):
+    """Swipe up — seen it already, somewhere. Never suggested again, and
+    how much you liked it (1 loved / 0 OK / -1 didn't like) counts like a
+    star rating in Plex."""
+    item = get_object_or_404(DiscoverItem, pk=pk)
+    rating = json_body(request).get('rating', 0)
+    if rating not in DiscoverDecision.Rating.values:
+        return JsonResponse({'error': 'rating must be 1, 0 or -1'}, status=400)
+    _record_decision(item, DiscoverDecision.Direction.SEEN, rating)
+    item.delete()
+    return JsonResponse({'status': 'ok'})
+
+
 # ── App Settings → For You ────────────────────────────────────────────────────
 
 DECK_SIZES = (10, 20, 40, 60, 100, 200)
@@ -115,15 +119,20 @@ def _settings_payload():
         'ok': True,
         'settings': {
             'deck_size': cfg.deck_size, 'min_matches': cfg.min_matches, 'include_movies': cfg.include_movies,
-            'include_tv': cfg.include_tv, 'include_trending': cfg.include_trending,
+            'include_tv': cfg.include_tv, 'include_trending': cfg.include_trending, 'claude_rerank': cfg.claude_rerank,
         },
         'deck_sizes': DECK_SIZES,
+        'claude_key_set': bool(env_file.setting('ANTHROPIC_API_KEY').strip()),
         'stats': {
             'waiting': items.count(),
-            'recommendations': items.filter(source=DiscoverItem.Source.RECOMMENDATION).count(),
+            'recommendations': items.exclude(source=DiscoverItem.Source.ANTICIPATED).count(),
+            # The cards marked "Hidden gem" — little-known and well rated, whatever brought them in
+            'gems': sum(is_gem(m, n, r) for m, n, r in items.values_list('media_type', 'vote_count', 'vote_average')),
             'trending': items.filter(source=DiscoverItem.Source.ANTICIPATED).count(),
             'liked': decisions.filter(direction=DiscoverDecision.Direction.RIGHT).count(),
+            'seen': decisions.filter(direction=DiscoverDecision.Direction.SEEN).count(),
             'passed': decisions.filter(direction=DiscoverDecision.Direction.LEFT).count(),
+            'ranker': cfg.last_ranker,
         },
     }
 
@@ -137,7 +146,7 @@ def settings_view(request):
             cfg.deck_size = min(max(int(data['deck_size']), 5), 500)
         if str(data.get('min_matches', '')).isdigit():
             cfg.min_matches = min(max(int(data['min_matches']), 1), 10)
-        for key in ('include_movies', 'include_tv', 'include_trending'):
+        for key in ('include_movies', 'include_tv', 'include_trending', 'claude_rerank'):
             if key in data:
                 setattr(cfg, key, bool(data[key]))
         if not (cfg.include_movies or cfg.include_tv):
@@ -155,7 +164,8 @@ def clear_deck(request):
 
 @require_POST
 def reset_history(request):
-    """Forget every swipe, so titles passed on before can come back."""
+    """Forget every swipe, so titles passed on before can come back. What
+    Plex says you've watched stays."""
     removed = DiscoverDecision.objects.all().delete()[0]
     return JsonResponse({**_settings_payload(), 'message': f'Forgot {removed} swipe{"" if removed == 1 else "s"}'})
 

@@ -106,16 +106,25 @@ def test_deck_shows_why_each_pick_is_there(page, deck):
             expect(page.get_by_text(f'Matches {len(first["because"])} of yours')).to_be_visible()
 
 
-def test_recommendations_lead_and_match_several_titles(page, deck):
-    recs = [i for i in deck if i['source'] == 'recommendation']
-    if not recs:
-        pytest.skip('no recommendations in the deck')
-    assert deck[0]['source'] == 'recommendation'
-    counts = [len(i['because']) for i in recs]
-    assert counts == sorted(counts, reverse=True), 'recommendations matching more of your titles come first'
+def test_the_deck_keeps_to_its_rules(page, deck):
     settings = api_get(page, '/foryou/settings/')['settings']
-    assert min(counts) >= settings['min_matches']
     assert len(deck) <= settings['deck_size']
+    recs = [i for i in deck if i['source'] == 'recommendation']
+    assert all(len(i['because']) >= settings['min_matches'] for i in recs)
+    trending, cap = sum(i['source'] == 'anticipated' for i in deck), int(settings['deck_size'] * 0.15)
+    if trending > cap:
+        assert len(deck) - trending < settings['deck_size'] - cap, 'trending tops up the deck only when the rest ran out'
+    main_genres = [(i['genres'] or [None])[0] for i in deck]
+    for start in range(len(deck) - 4):
+        window = [g for g in main_genres[start:start + 5] if g]
+        assert all(window.count(g) <= 2 for g in window), f'one genre runs through cards {start + 1}–{start + 5}'
+
+
+def test_a_card_says_why_in_words(page, deck):
+    if not deck[0]['reason']:
+        pytest.skip('the first card has no reason line')
+    open_page(page, '/foryou/', wait_ms=1500)
+    expect(page.get_by_text(deck[0]['reason']).first).to_be_visible()
 
 
 def test_pass_on_a_pick(page, deck):
@@ -164,6 +173,35 @@ def test_drag_a_card_to_pass(page, deck):
     page.mouse.up()
     page.wait_for_timeout(700)
     assert caught, 'dragging the card left should pass on it'
+
+
+@pytest.mark.parametrize('choice, rating', [('Loved it', 1), ("Didn't like it", -1)])
+def test_seen_it_asks_how_it_was(page, deck, choice, rating):
+    open_page(page, '/foryou/', wait_ms=1500)
+    caught = intercept(page, '**/foryou/*/seen/', {'status': 'ok'})
+    page.get_by_role('button', name='Seen it').click()
+    sheet = page.locator('[x-show="seenItem"]')
+    expect(sheet.get_by_text(f'How was {deck[0]["title"]}?')).to_be_visible()
+    sheet.get_by_role('button', name=choice).click()
+    expect(sheet).to_be_hidden()
+    assert caught.last()['path'] == f'/foryou/{deck[0]["id"]}/seen/'
+    assert caught.last()['json'] == {'rating': rating}
+
+
+def test_drag_up_for_seen_it_and_escape_means_it_was_ok(page, deck):
+    open_page(page, '/foryou/', wait_ms=1500)
+    caught = intercept(page, '**/foryou/*/seen/', {'status': 'ok'})
+    box = page.get_by_text(deck[0]['title']).first.bounding_box()
+    x, y = box['x'] + box['width'] / 2, box['y']
+    page.mouse.move(x, y)
+    page.mouse.down()
+    for step in range(1, 11):
+        page.mouse.move(x, y - step * 25)
+    page.mouse.up()
+    expect(page.locator('[x-show="seenItem"]')).to_be_visible()
+    page.keyboard.press('Escape')
+    page.wait_for_timeout(300)
+    assert caught.last()['json'] == {'rating': 0}
 
 
 def test_trailer(page, deck):

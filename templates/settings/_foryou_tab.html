@@ -1,16 +1,21 @@
 <div class="max-w-3xl mx-auto space-y-6" x-data="forYouSettings()" x-effect="tab === 'foryou' && ensureLoaded()">
 
   <!-- Deck at a glance -->
-  <div class="grid grid-cols-3 gap-3">
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
     <div class="glass rounded-2xl p-4">
       <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Waiting</p>
       <p class="text-2xl font-bold text-white mt-1" x-text="stats.waiting ?? '—'"></p>
-      <p class="text-[11px] text-gray-500 mt-0.5" x-text="`${stats.recommendations ?? 0} for you · ${stats.trending ?? 0} trending`"></p>
+      <p class="text-[11px] text-gray-500 mt-0.5" x-text="`${stats.recommendations ?? 0} for you · ${stats.trending ?? 0} trending · ${stats.gems ?? 0} hidden gems`"></p>
     </div>
     <div class="glass rounded-2xl p-4">
       <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Liked</p>
       <p class="text-2xl font-bold text-emerald-400 mt-1" x-text="stats.liked ?? '—'"></p>
       <p class="text-[11px] text-gray-500 mt-0.5">added to Sonarr / Radarr</p>
+    </div>
+    <div class="glass rounded-2xl p-4">
+      <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Seen</p>
+      <p class="text-2xl font-bold text-sky-400 mt-1" x-text="stats.seen ?? '—'"></p>
+      <p class="text-[11px] text-gray-500 mt-0.5">watched elsewhere</p>
     </div>
     <div class="glass rounded-2xl p-4">
       <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Passed</p>
@@ -35,7 +40,7 @@
 
     <div>
       <h2 class="text-sm font-semibold text-gray-200">How specific</h2>
-      <p class="text-xs text-gray-500 mt-1 mb-3">A recommendation has to be linked to at least this many of the shows and movies in your library — the higher, the more it's "your kind of thing", the fewer there are.</p>
+      <p class="text-xs text-gray-500 mt-1 mb-3">A recommendation has to be linked to at least this many of the shows and movies you've liked — the higher, the more it's "your kind of thing", the fewer there are. Hidden gems and trending picks don't need links.</p>
       <div class="flex rounded-xl bg-surface-800 p-1">
         <template x-for="n in [1, 2, 3, 4]" :key="n">
           <button type="button" @click="form.min_matches = n"
@@ -59,7 +64,24 @@
           </button>
         </template>
       </div>
-      <p class="text-xs text-gray-500 mt-2">Trending picks take up to a third of the deck; the rest is recommendations.</p>
+      <p class="text-xs text-gray-500 mt-2">Trending picks take up to 15% of the deck, and only ones that fit your taste. The rest is recommendations from what you've watched and liked, with a share of hidden gems.</p>
+    </div>
+
+    <div>
+      <h2 class="text-sm font-semibold text-gray-200 mb-3">Claude</h2>
+      <button type="button" role="switch" :aria-checked="String(!!form.claude_rerank)" @click="form.claude_rerank = !form.claude_rerank"
+              class="w-full flex items-center gap-3 px-2 py-3 rounded-xl hover:bg-surface-800/60 text-left">
+        <i class="fa-solid fa-wand-magic-sparkles w-5 text-center text-gray-500"></i>
+        <span class="flex-1 text-sm text-gray-200">Let Claude pick the order and write the reasons</span>
+        <span class="relative w-11 h-6 rounded-full transition-colors flex-shrink-0" :class="form.claude_rerank ? 'bg-brand-600' : 'bg-surface-600'">
+          <span class="absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all" :class="form.claude_rerank ? 'left-[1.375rem]' : 'left-0.5'"></span>
+        </span>
+      </button>
+      <p class="text-xs text-gray-500 mt-2">Each night Claude gets the best 100 picks and what you've watched, liked and passed on (titles only), chooses the deck from them and says why each card is there. Roughly 10–15¢ a night on your Claude API account (the Rebuild result shows the tokens used). If it can't, the deck is made the usual way.</p>
+      <p x-show="form.claude_rerank && !claudeKeySet" x-cloak class="text-xs text-amber-400 mt-2">
+        <i class="fa-solid fa-triangle-exclamation mr-1"></i>Add a Claude API key under <a href="#general" @click="tab = 'general'" class="underline">General</a> first.
+      </p>
+      <p x-show="stats.ranker" x-cloak class="text-xs text-gray-500 mt-2" x-text="`Last deck: ${{classical: 'ordered the usual way', claude: 'picked by Claude', claude_partial: 'picked by Claude, topped up the usual way'}[stats.ranker] || stats.ranker}`"></p>
     </div>
 
     <div class="flex flex-wrap items-center gap-3">
@@ -80,7 +102,7 @@
                 class="px-4 py-2.5 rounded-xl text-sm font-medium bg-surface-700 hover:bg-surface-600 text-gray-100 disabled:opacity-50">
           <i class="fa-solid mr-1.5" :class="busy.rebuild ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'"></i>Rebuild now
         </button>
-        <p class="text-xs text-gray-500 flex-1 min-w-[12rem]">Make fresh picks from your library and TMDB's lists now instead of tonight.</p>
+        <p class="text-xs text-gray-500 flex-1 min-w-[12rem]">Make fresh picks from what you've watched and TMDB's lists now instead of tonight.</p>
       </div>
       <div class="flex flex-wrap items-center gap-3">
         <button @click="clearDeck()" :disabled="!!busy.clear"
@@ -94,7 +116,7 @@
                 class="px-4 py-2.5 rounded-xl text-sm font-medium bg-red-900/30 hover:bg-red-900/50 text-red-300 border border-red-800/30 disabled:opacity-50">
           <i class="fa-solid fa-rotate-left mr-1.5"></i>Reset swipe history
         </button>
-        <p class="text-xs text-gray-500 flex-1 min-w-[12rem]">Forget every like and pass, so titles you passed on can be suggested again.</p>
+        <p class="text-xs text-gray-500 flex-1 min-w-[12rem]">Forget every like, pass and seen-it, so titles you passed on can be suggested again. What Plex says you've watched is kept.</p>
       </div>
     </div>
     <p x-show="message" x-cloak class="mt-4 text-sm text-gray-300 bg-surface-800/60 rounded-xl px-3 py-2" x-text="message"></p>
@@ -104,13 +126,14 @@
 <script>
 function forYouSettings() {
   return {
-    loaded: false, loading: false, form: {}, stats: {}, deckSizes: [], busy: {}, message: '',
+    loaded: false, loading: false, form: {}, stats: {}, deckSizes: [], claudeKeySet: false, busy: {}, message: '',
     ensureLoaded() { if (!this.loaded && !this.loading) this.load(); },
     apply(d) {
       if (!d.ok) return ddToast(d.error || 'Failed', 'error');
       this.form = { ...d.settings };
       this.stats = d.stats;
       this.deckSizes = d.deck_sizes;
+      this.claudeKeySet = d.claude_key_set;
       if (d.message) this.message = d.message;
     },
     async load() {
@@ -153,7 +176,7 @@ function forYouSettings() {
       this.busy = { ...this.busy, clear: false };
     },
     async resetHistory() {
-      if (!confirm('Forget every like and pass? Titles you passed on can then be suggested again.')) return;
+      if (!confirm('Forget every like, pass and seen-it? Titles you passed on can then be suggested again.')) return;
       this.busy = { ...this.busy, history: true };
       this.apply(await ddPost('{% url "foryou_reset_history" %}', {}));
       this.busy = { ...this.busy, history: false };

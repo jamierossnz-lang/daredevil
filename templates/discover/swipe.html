@@ -34,7 +34,7 @@
       <div class="absolute inset-0 rounded-3xl border-2 border-dashed border-surface-700 flex flex-col items-center justify-center text-center px-8">
         <i class="fa-solid fa-champagne-glasses text-4xl text-brand-400 mb-3"></i>
         <p class="text-white font-semibold mb-1">You're all caught up</p>
-        <p class="text-sm text-gray-500">New picks are made overnight from your library and what's buzzing — check back tomorrow, or
+        <p class="text-sm text-gray-500">New picks are made overnight from what you watch and what's buzzing — check back tomorrow, or
           <a href="{% url 'app_settings' %}#foryou" class="text-brand-400 hover:underline">rebuild the deck now</a>.</p>
       </div>
     </template>
@@ -74,6 +74,11 @@
              :style="`opacity:${nopeOpacity()}; transform: rotate(16deg) scale(${0.85 + nopeOpacity()*0.15});`">
           Nope
         </div>
+        <div class="absolute top-8 inset-x-0 mx-auto w-max border-4 rounded-xl px-3 py-1 font-black text-xl tracking-widest uppercase"
+             style="border-color:#38bdf8; color:#38bdf8;"
+             :style="`opacity:${seenOpacity()}; transform: scale(${0.85 + seenOpacity()*0.15});`">
+          Seen it
+        </div>
 
         <div class="absolute bottom-0 inset-x-0 p-5">
           <div class="flex items-center gap-2 mb-2 flex-wrap">
@@ -84,6 +89,9 @@
             <span x-show="current.source !== 'anticipated' && current.because.length > 1"
                   class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/80 text-black"
                   x-text="`Matches ${current.because.length} of yours`"></span>
+            <span x-show="current.is_gem" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-500/80 text-white">
+              <i class="fa-solid fa-gem text-[8px] mr-0.5"></i> Hidden gem
+            </span>
             <span x-show="!current.is_released" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/80 text-black">
               Coming <span x-text="current.release_date ? current.release_date.slice(0,4) : 'soon'"></span>
             </span>
@@ -93,6 +101,9 @@
             </button>
           </div>
           <h2 class="text-2xl font-bold text-white leading-tight mb-1" x-text="current.title"></h2>
+          <p x-show="current.reason" class="text-xs text-white mb-1 line-clamp-2">
+            <i class="fa-solid fa-wand-magic-sparkles text-brand-400 mr-1"></i><span x-text="current.reason"></span>
+          </p>
           <p x-show="current.source !== 'anticipated' && current.because.length" class="text-xs text-gray-200 mb-1.5 line-clamp-2">
             <i class="fa-solid fa-heart text-emerald-400 mr-1"></i>Because you like <span class="font-semibold text-white" x-text="becauseText(current)"></span>
           </p>
@@ -108,15 +119,39 @@
   </div>
 
   <!-- Controls -->
-  <div class="flex items-center justify-center gap-8 mt-6">
+  <div class="flex items-center justify-center gap-6 mt-6">
     <button aria-label="Pass" @click="swipeLeft()" :disabled="busy || !current"
             class="w-16 h-16 rounded-full bg-surface-800 border border-surface-600 text-rose-400 text-2xl flex items-center justify-center shadow-lg active:scale-90 transition-transform disabled:opacity-30">
       <i class="fa-solid fa-xmark"></i>
+    </button>
+    <button aria-label="Seen it" @click="swipeUp()" :disabled="busy || !current"
+            class="w-14 h-14 rounded-full bg-surface-800 border border-surface-600 text-sky-400 text-xl flex items-center justify-center shadow-lg active:scale-90 transition-transform disabled:opacity-30">
+      <i class="fa-solid fa-eye"></i>
     </button>
     <button aria-label="Like — add it" @click="swipeRight()" :disabled="busy || !current"
             class="w-16 h-16 rounded-full bg-surface-800 border border-surface-600 text-emerald-400 text-2xl flex items-center justify-center shadow-lg active:scale-90 transition-transform disabled:opacity-30">
       <i class="fa-solid fa-heart"></i>
     </button>
+  </div>
+
+  <!-- Seen it: how was it? Tapping outside counts as "It was OK". -->
+  <div x-show="seenItem" x-cloak @keydown.escape.window="seenItem && rateSeen(0)"
+       class="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" @click="rateSeen(0)"></div>
+    <div class="relative glass rounded-t-3xl sm:rounded-2xl w-full sm:max-w-md p-6 animate-slide-in"
+         style="padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px))">
+      <p class="text-xs text-gray-500 mb-1">Seen it</p>
+      <h2 class="text-lg font-semibold text-white mb-4" x-text="`How was ${seenItem ? seenItem.title : ''}?`"></h2>
+      <div class="space-y-2">
+        <template x-for="opt in [[1, 'Loved it', 'fa-heart', 'text-emerald-400'], [0, 'It was OK', 'fa-face-meh', 'text-gray-300'], [-1, 'Didn\'t like it', 'fa-thumbs-down', 'text-rose-400']]" :key="opt[0]">
+          <button type="button" @click="rateSeen(opt[0])"
+                  class="w-full flex items-center gap-3 px-4 py-3.5 rounded-xl bg-white/5 hover:bg-white/10 text-left text-sm font-medium text-gray-100">
+            <i class="fa-solid w-5 text-center" :class="[opt[2], opt[3]]"></i><span x-text="opt[1]"></span>
+          </button>
+        </template>
+      </div>
+      <p class="text-xs text-gray-500 mt-3">It won't be suggested again, and the picks learn from it.</p>
+    </div>
   </div>
 
   <!-- Trailer -->
@@ -174,6 +209,7 @@ function swipeDeck() {
     showTrailer: false,
     trailerLoading: false,
     trailerKey: null,
+    seenItem: null,
 
     async init() {
       try {
@@ -204,6 +240,8 @@ function swipeDeck() {
     },
     likeOpacity() { return Math.min(Math.max(this.dragX / 100, 0), 1); },
     nopeOpacity() { return Math.min(Math.max(-this.dragX / 100, 0), 1); },
+    // Up, and more up than sideways
+    seenOpacity() { return -this.dragY > Math.abs(this.dragX) ? Math.min(Math.max(-this.dragY / 100, 0), 1) : 0; },
 
     onPointerDown(e) {
       if (this.busy || !this.current) return;
@@ -221,7 +259,8 @@ function swipeDeck() {
       if (!this.dragging) return;
       this.dragging = false;
       const threshold = 110;
-      if (this.dragX > threshold) this.swipeRight();
+      if (-this.dragY > threshold && -this.dragY > Math.abs(this.dragX)) this.swipeUp();
+      else if (this.dragX > threshold) this.swipeRight();
       else if (this.dragX < -threshold) this.swipeLeft();
       else { this.dragX = 0; this.dragY = 0; }
     },
@@ -265,6 +304,28 @@ function swipeDeck() {
           onCancel: () => this.items.splice(this.index, 0, item),
         });
       }, 280);
+    },
+
+    swipeUp() {
+      // Seen it — the card goes, then the sheet asks how it was
+      if (this.busy || !this.current) return;
+      this.busy = true;
+      const item = this.current;
+      this.dragX = 0;
+      this.dragY = -900;
+      setTimeout(() => {
+        this.advance();
+        this.busy = false;
+        this.seenItem = item;
+      }, 280);
+    },
+
+    async rateSeen(rating) {
+      const item = this.seenItem;
+      if (!item) return;
+      this.seenItem = null;
+      const d = await ddPost(`/foryou/${item.id}/seen/`, { rating });
+      if (!d.ok && d.error) ddToast(d.error, 'error');
     },
 
     async keep(item) {

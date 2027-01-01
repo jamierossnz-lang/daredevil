@@ -269,6 +269,13 @@ def test_for_you_settings_save_and_restore(page):
     assert api_get(page, '/foryou/settings/')['settings'] == before
 
 
+def test_for_you_counts_what_was_seen_elsewhere(page):
+    pane = settings_tab(page, 'foryou', wait_ms=1200)
+    stats = api_get(page, '/foryou/settings/')['stats']
+    expect(pane.get_by_text('watched elsewhere')).to_be_visible()
+    assert {'seen', 'gems'} <= set(stats)
+
+
 def test_for_you_needs_movies_or_tv(page):
     pane = settings_tab(page, 'foryou', wait_ms=1200)
     caught = intercept(page, '**/foryou/settings/', {'ok': False, 'error': 'Keep movies or TV switched on'}, status=400, method='POST')

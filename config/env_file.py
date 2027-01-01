@@ -119,6 +119,7 @@ def _redis_address(value):
 # tunnel passwords — can only be changed by editing the file.
 WRITABLE = {
     'TMDB_API_KEY': None,
+    'ANTHROPIC_API_KEY': None,
     'REDIS_URL': _redis_address,
     'TZ': _time_zone,
     'DEBUG': _true_or_false,

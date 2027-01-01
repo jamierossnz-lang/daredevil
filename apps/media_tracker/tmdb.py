@@ -1,6 +1,7 @@
 import hashlib
 import json
 import threading
+import time
 from datetime import date
 
 import requests
@@ -38,7 +39,12 @@ class TMDBClient:
             hit = None if refresh else cache.get(key)
             if hit is not None:
                 return hit
-        resp = self._session().get(f'{self.BASE}{path}', params={**params, 'api_key': env_file.setting('TMDB_API_KEY')}, timeout=10)
+        url, query = f'{self.BASE}{path}', {**params, 'api_key': env_file.setting('TMDB_API_KEY')}
+        resp = self._session().get(url, params=query, timeout=10)
+        if resp.status_code == 429:
+            # TMDB allows about 40 requests a second; For You's nightly build can touch that
+            time.sleep(min(float(resp.headers.get('Retry-After') or 1), 10))
+            resp = self._session().get(url, params=query, timeout=10)
         resp.raise_for_status()
         data = resp.json()
         if key:
@@ -75,18 +81,17 @@ class TMDBClient:
     def get_movie_credits(self, tmdb_id):
         return self._get(f'/movie/{tmdb_id}/credits')
 
-    # Recommendation lists drive For You (one call per library title per run) — cached
+    # ── For You ─────────────────────────────────────────────────────────────
+
+    def get_details(self, media_type, tmdb_id):
+        """A movie or show with its keywords, credits and first page of
+        recommendations, in one call. Not cached here — For You keeps a
+        slimmed copy (apps.discover.features.title_profile)."""
+        credits = 'credits' if media_type == 'movie' else 'aggregate_credits'
+        return self._get(f'/{media_type}/{tmdb_id}', append_to_response=f'keywords,{credits},recommendations')
+
     def get_movie_recommendations(self, tmdb_id, page=1):
         return self._get(f'/movie/{tmdb_id}/recommendations', ttl=REC_TTL, page=page)
-
-    def get_movie_similar(self, tmdb_id, page=1):
-        return self._get(f'/movie/{tmdb_id}/similar', ttl=REC_TTL, page=page)
-
-    def get_tv_recommendations(self, tmdb_id, page=1):
-        return self._get(f'/tv/{tmdb_id}/recommendations', ttl=REC_TTL, page=page)
-
-    def get_tv_similar(self, tmdb_id, page=1):
-        return self._get(f'/tv/{tmdb_id}/similar', ttl=REC_TTL, page=page)
 
 
 def _parse_date(value):

@@ -38,6 +38,21 @@
     </div>
   </div>
 
+  <!-- Claude -->
+  <div class="glass rounded-2xl p-6">
+    <h2 class="text-sm font-semibold text-gray-200 mb-1">Claude</h2>
+    <p class="text-xs text-gray-500 mb-4">Optional. Lets Claude pick the order of the For You deck and write why each card is there — switch it on under For You. Get a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" class="text-brand-400 hover:underline">console.anthropic.com</a>.</p>
+    <label class="block text-xs text-gray-500 mb-1">API Key</label>
+    <div class="flex gap-1" x-data="{ showClaudeKey: false }">
+      <input :type="showClaudeKey ? 'text' : 'password'" autocapitalize="none" autocorrect="off" spellcheck="false" x-model="cfg.ANTHROPIC_API_KEY" autocomplete="off"
+             class="flex-1 min-w-0 bg-surface-800 border border-surface-600 rounded-xl px-3 py-2 text-sm text-gray-200 font-mono focus:outline-none focus:border-brand-500 transition-colors">
+      <button @click="showClaudeKey = !showClaudeKey" type="button" :aria-label="showClaudeKey ? 'Hide key' : 'Show key'"
+              class="px-3 bg-surface-700 border border-surface-600 rounded-xl text-gray-400 hover:text-gray-200 transition-colors">
+        <i class="fa-solid" :class="showClaudeKey ? 'fa-eye-slash' : 'fa-eye'"></i>
+      </button>
+    </div>
+  </div>
+
   {% if not in_docker %}
   <!-- Redis (docker-compose always sets REDIS_URL itself, so only shown outside Docker) -->
   <div class="glass rounded-2xl p-6">
@@ -410,6 +425,7 @@ function appSettings() {
   return {
     cfg: {
       TMDB_API_KEY:       '{{ cfg.TMDB_API_KEY|escapejs }}',
+      ANTHROPIC_API_KEY:  '{{ cfg.ANTHROPIC_API_KEY|escapejs }}',
       REDIS_URL:          '{{ cfg.REDIS_URL|escapejs }}',
       TZ:                 '{{ cfg.TZ|escapejs }}',
       DEBUG:               {{ cfg.DEBUG|yesno:"true,false" }},
