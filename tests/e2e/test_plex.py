@@ -94,7 +94,8 @@ def test_pick_episodes_of_a_show_to_delete(page):
     expect(episodes.first).to_be_visible()
     episodes.first.check()
     caught = intercept(page, '**/plex/delete/*/', {'ok': True, 'deleted': ['/x'], 'warnings': []})
-    page.locator('[x-show="show"] button[\\@click="deleteSelected()"]:visible').click()
+    # The picker is an x-if template, so its footer sits inside the x-data element
+    page.locator('[x-data="episodePicker()"]').get_by_role('button', name='Delete Selected').click()
     page.wait_for_timeout(800)
     assert page.dialogs_seen and caught
 

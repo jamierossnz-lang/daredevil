@@ -68,7 +68,8 @@ def test_phone_tab_bar_can_be_customised(page):
 @pytest.fixture(params=['sonarr', 'radarr'])
 def arr(request, page):
     pane = settings_tab(page, request.param)
-    expect(pane.get_by_text(re.compile(r'\bv\d+\.\d+'))).to_be_visible(timeout=20_000)   # connected → version shown
+    # connected → version shown (not the app's own "New update is available: v…" notice)
+    expect(pane.get_by_text(re.compile(r'Connected · v\d+\.\d+'))).to_be_visible(timeout=20_000)
     return request.param, pane
 
 

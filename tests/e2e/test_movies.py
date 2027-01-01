@@ -29,6 +29,16 @@ def movie(movies):
     return next((m for m in movies if m['state'] == 'downloaded'), movies[0])
 
 
+@pytest.fixture(scope='module')
+def missing_movie(movies):
+    """One without a file that isn't downloading — only those have Search now."""
+    found = sorted((m for m in movies if m['state'] not in ('downloaded', 'downloading')),
+                   key=lambda m: m['state'] != 'missing')
+    if not found:
+        pytest.skip('every movie is downloaded or downloading')
+    return found[0]
+
+
 def card_menu(page, movie_id):
     c = page.locator(f'#posterGrid > [data-id="{movie_id}"]')
     c.hover()
@@ -66,13 +76,15 @@ def test_status_filter(page, movies, state):
     assert visible_ids(page) == expected
 
 
-def test_card_menu_search_and_remove(page, movie):
+def test_card_menu_search(page, missing_movie):
     open_page(page, '/movies/')
-    search = intercept(page, f'**/movies/{movie["id"]}/download/', {'ok': True, 'message': 'Radarr is searching'})
-    card_menu(page, movie['id']).get_by_role('button', name=re.compile('Search')).click()
+    search = intercept(page, f'**/movies/{missing_movie["id"]}/download/', {'ok': True, 'message': 'Radarr is searching'})
+    card_menu(page, missing_movie['id']).get_by_role('button', name=re.compile('Search')).click()
     expect(toast(page, 'Radarr is searching')).to_be_visible()
     assert search.last()['method'] == 'POST'
 
+
+def test_card_menu_remove(page, movie):
     open_page(page, '/movies/')
     remove = intercept(page, f'**/movies/{movie["id"]}/delete/')
     page.dialog_answers = [True, True]
@@ -102,9 +114,9 @@ def test_movie_page(page, movie):
     assert status['ok'] and 'has_file' in status
 
 
-def test_search_now(page, movie):
-    open_page(page, f'/movies/{movie["id"]}/')
-    caught = intercept(page, f'**/movies/{movie["id"]}/download/', {'ok': True, 'message': 'Radarr is searching'})
+def test_search_now(page, missing_movie):
+    open_page(page, f'/movies/{missing_movie["id"]}/')
+    caught = intercept(page, f'**/movies/{missing_movie["id"]}/download/', {'ok': True, 'message': 'Radarr is searching'})
     page.get_by_role('button', name='Search now').click()
     expect(toast(page, 'Radarr is searching')).to_be_visible()
     assert caught.last()['method'] == 'POST'
