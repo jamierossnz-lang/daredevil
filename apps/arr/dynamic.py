@@ -217,10 +217,14 @@ def _sync(show):
     episodes = c.episodes(show.series_id)
     if not episodes:
         return {'no_episodes': True}
-    queued = {q['episodeId'] for q in c.queue_details(show.series_id) if q.get('episodeId')}
+    queue = [q for q in c.queue_details(show.series_id) if q.get('episodeId')]
+    queued = {q['episodeId'] for q in queue}
     p = plan(episodes, episode_states(show.series_id, series), queued, timezone.now(),
              show.start, show.initial, show.mark)
     p['searched'] = []
+    # The window's downloads, next to watch first, for qBittorrent's queue (to_the_top)
+    download_of = {q['episodeId']: q.get('downloadId') for q in queue}
+    p['downloads'] = [download_of[e['id']] for e in p['window'] if download_of.get(e['id'])]
     fields = []
     if series.get('title') and series['title'] != show.title:
         show.title = series['title']
@@ -260,6 +264,36 @@ def _search(episodes):
         for e in due:
             cache.set(f'dynamic_tries_{e["id"]}', cache.get(f'dynamic_tries_{e["id"]}', 0) + 1, 7 * SEARCH_LONGEST)
     return due
+
+
+def to_the_top(downloads):
+    """
+    Put the Dynamic shows' downloads at the top of qBittorrent's queue, each
+    show's next episode first and then the ones after, so they start ahead of
+    everything else (qBittorrent only runs the first few of its queue at
+    once). `downloads` is a list per show of Sonarr download ids (torrent
+    hashes), next to watch first. Leaves the queue alone when they're already
+    at the top in that order, and never moves a paused or finished download.
+    Returns the hashes it moved up.
+    """
+    from itertools import chain, zip_longest
+
+    from apps.qbt.client import get_client
+
+    wanted = list(dict.fromkeys(d.lower() for d in chain.from_iterable(zip_longest(*downloads)) if d))
+    if not wanted:
+        return []
+    qbt = get_client()
+    torrents = {t.hash.lower(): t for t in qbt.torrents_info(torrent_hashes=wanted)}
+    order = [h for h in wanted if h in torrents and torrents[h].progress < 1
+             and torrents[h].state not in ('pausedDL', 'stoppedDL')]
+    if [torrents[h].priority for h in order] == list(range(1, len(order) + 1)):
+        return []
+    # Each one moved to the top goes above the last, so the first ends up first
+    for h in reversed(order):
+        qbt.torrents_top_priority(torrent_hashes=h)
+    log.info('dynamic: %d downloads moved to the top of the queue', len(order))
+    return order
 
 
 def describe(result):

@@ -115,13 +115,14 @@ def notice_plex_deletions():
 
 @shared_task(name='sync_dynamic_shows', ignore_result=True)
 def sync_dynamic_shows():
-    """Every minute, and on Plex's webhook: bring each Dynamic show up to date.
-    A run still going when the next is due (a slow Plex) makes that one skip,
-    and a worker on other code than the database's waits until it's restarted."""
+    """Every minute, and on Plex's webhook: bring each Dynamic show up to date,
+    and put their downloads at the top of qBittorrent's queue. A run still
+    going when the next is due (a slow Plex) makes that one skip, and a worker
+    on other code than the database's waits until it's restarted."""
     from django.core.cache import cache
 
     from .clients import ArrError
-    from .dynamic import OUT_OF_DATE, out_of_date, sync
+    from .dynamic import OUT_OF_DATE, out_of_date, sync, to_the_top
     from .models import DynamicShow
     from .services import is_configured, sonarr
 
@@ -134,9 +135,10 @@ def sync_dynamic_shows():
             return
         cache.delete(OUT_OF_DATE)
         in_sonarr = None
+        downloads = []  # each show's, next to watch first
         for show in DynamicShow.objects.all():
             try:
-                sync(show.series_id)
+                downloads.append((sync(show.series_id) or {}).get('downloads') or [])
             except ArrError as e:
                 if e.status is None:
                     # Sonarr didn't answer at all: the rest would only wait out the same timeout
@@ -157,6 +159,10 @@ def sync_dynamic_shows():
                     show.delete()
                 else:
                     log.warning('sync_dynamic_shows: %s — %s', show, e)
+        try:
+            to_the_top(downloads)
+        except Exception as e:  # qBittorrent down or queueing off: the order waits, Dynamic doesn't
+            log.warning("sync_dynamic_shows: couldn't reorder qBittorrent's queue — %s", e)
     finally:
         cache.delete('dynamic_sync_all')
 

@@ -5,6 +5,7 @@ Sonarr and Plex are mocked; the cache is a local one, never the live Redis.
     python manage.py test apps.arr
 """
 from datetime import datetime, timezone as dt_timezone
+from types import SimpleNamespace
 from unittest import mock
 
 from django.core.cache import cache
@@ -379,6 +380,56 @@ class SyncTests(TestCase):
         dynamic.sync(7)
         self.assertEqual(DynamicShow.objects.get(series_id=7).title, 'Show')
 
+    def test_knows_which_downloads_are_the_windows(self):
+        self.api.queue_details.return_value = [{'episodeId': 106, 'downloadId': 'ABC'},
+                                               {'episodeId': 301, 'downloadId': 'NOT-IN-THE-WINDOW'}]
+        self.assertEqual(dynamic.sync(7)['downloads'], ['ABC'])
+
+
+class QueueTests(SimpleTestCase):
+    """dynamic.to_the_top: Dynamic downloads first in qBittorrent's queue."""
+
+    def setUp(self):
+        self.torrents = []
+        self.qbt = mock.Mock()
+        self.qbt.torrents_info.side_effect = lambda torrent_hashes: [t for t in self.torrents if t.hash in torrent_hashes]
+        patcher = mock.patch('apps.qbt.client.get_client', return_value=self.qbt)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def torrent(self, hash_, position, progress=0.2, state='queuedDL'):
+        self.torrents.append(SimpleNamespace(hash=hash_, priority=position, progress=progress, state=state))
+
+    def moved(self):
+        return [c.kwargs['torrent_hashes'] for c in self.qbt.torrents_top_priority.call_args_list]
+
+    def test_each_shows_next_episode_goes_first(self):
+        for hash_, position in (('other', 1), ('a1', 2), ('a2', 3), ('b1', 4)):
+            self.torrent(hash_, position)
+        self.assertEqual(dynamic.to_the_top([['A1', 'A2'], ['B1']]), ['a1', 'b1', 'a2'])
+        self.assertEqual(self.moved(), ['a2', 'b1', 'a1'])   # the last one moved ends up first
+
+    def test_already_at_the_top_in_that_order(self):
+        for hash_, position in (('a1', 1), ('b1', 2), ('a2', 3), ('other', 4)):
+            self.torrent(hash_, position)
+        self.assertEqual(dynamic.to_the_top([['a1', 'a2'], ['b1']]), [])
+        self.qbt.torrents_top_priority.assert_not_called()
+
+    def test_paused_and_finished_downloads_stay_where_they_are(self):
+        self.torrent('a1', 3, state='stoppedDL')
+        self.torrent('a2', 0, progress=1, state='uploading')
+        self.torrent('a3', 5)
+        self.assertEqual(dynamic.to_the_top([['a1', 'a2', 'a3']]), ['a3'])
+
+    def test_a_pack_of_two_window_episodes_moves_once(self):
+        self.torrent('pack', 4)
+        dynamic.to_the_top([['PACK', 'PACK', 'gone-from-qbittorrent']])
+        self.assertEqual(self.moved(), ['pack'])
+
+    def test_nothing_downloading_leaves_qbittorrent_alone(self):
+        self.assertEqual(dynamic.to_the_top([[], []]), [])
+        self.qbt.torrents_info.assert_not_called()
+
 
 @LOCAL_CACHE
 class OutOfDateTests(TestCase):
@@ -471,3 +522,13 @@ class TaskTests(TestCase):
         cache.add('dynamic_sync_all', 1)
         synced = self.run_with(mock.Mock(), [7, 8])
         synced.assert_not_called()
+
+    def test_the_shows_downloads_go_to_the_top_of_the_queue(self):
+        with mock.patch('apps.arr.dynamic.to_the_top') as top:
+            self.run_with(lambda series_id: {'downloads': [f'hash{series_id}']}, [7, 8])
+        top.assert_called_once_with([['hash7'], ['hash8']])
+
+    def test_qbittorrent_not_answering_doesnt_stop_dynamic(self):
+        with mock.patch('apps.arr.dynamic.to_the_top', side_effect=ConnectionError('refused')):
+            synced = self.run_with(mock.Mock(return_value=None), [7, 8])
+        self.assertEqual(synced.call_count, 2)
