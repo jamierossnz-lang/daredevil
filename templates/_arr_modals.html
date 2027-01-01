@@ -123,8 +123,8 @@
         </button>
       </div>
 
-      <!-- Everywhere else: three ways to add -->
-      <div x-show="!cfg.release" class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">
+      <!-- Everywhere else: three ways to add (four for a show: Dynamic) -->
+      <div x-show="!cfg.release" class="grid grid-cols-1 gap-2 pt-2" :class="cfg.kind === 'sonarr' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'">
         <button @click="submit('library')" :disabled="!!busy || loading || !opts"
                 class="py-2.5 px-3 rounded-xl bg-surface-700 hover:bg-surface-600 disabled:opacity-50 text-gray-100 transition-colors flex flex-col items-center gap-0.5">
           <span class="text-sm font-semibold"><i class="fa-solid mr-1.5" :class="busy === 'library' ? 'fa-spinner fa-spin' : 'fa-bookmark'"></i>Add to Library</span>
@@ -140,7 +140,101 @@
           <span class="text-sm font-semibold"><i class="fa-solid mr-1.5" :class="busy === 'plex' ? 'fa-spinner fa-spin' : 'fa-circle-play'"></i>Add to Plex</span>
           <span class="text-[10px] text-white/70" x-text="plexHint()"></span>
         </button>
+        <button x-show="cfg.kind === 'sonarr'" @click="openDynamic()" :disabled="!!busy || loading || !opts"
+                class="py-2.5 px-3 rounded-xl bg-brand-600/20 hover:bg-brand-600/35 border border-brand-600/30 disabled:opacity-50 text-brand-100 transition-colors flex flex-col items-center gap-0.5">
+          <span class="text-sm font-semibold"><i class="fa-solid mr-1.5" :class="busy === 'dynamic' ? 'fa-spinner fa-spin' : 'fa-forward'"></i>Add to Plex — Dynamic</span>
+          <span class="text-[10px] text-brand-200/70">Downloads as you watch</span>
+        </button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Dynamic: where to start (from adding a show, or a show's page) ───── -->
+<div x-data="dynamicSetup()" @dd-dynamic.window="open($event.detail)" x-show="visible" x-cloak
+     class="fixed inset-0 z-[65] flex items-end sm:items-center justify-center p-0 sm:p-4">
+  <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" @click="close()"></div>
+  <div class="relative glass rounded-t-3xl sm:rounded-2xl w-full sm:max-w-xl p-6 animate-slide-in overflow-y-auto max-h-[92vh]"
+       style="padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px))" role="dialog" aria-modal="true" aria-labelledby="dynamicTitle">
+    <button @click="close()" class="absolute top-4 right-4 w-8 h-8 rounded-lg bg-surface-700 hover:bg-surface-600 text-gray-400 flex items-center justify-center" title="Cancel">
+      <i class="fa-solid fa-xmark"></i>
+    </button>
+    <p class="text-[11px] font-semibold uppercase tracking-wider text-brand-300"><i class="fa-solid fa-forward mr-1"></i>Dynamic</p>
+    <h3 id="dynamicTitle" class="text-lg font-bold text-white leading-tight pr-10" x-text="opts?.title || cfg.title || 'Where do you start?'"></h3>
+    <p class="text-xs text-gray-500 mt-1 mb-4">Episodes download as you watch — the next 3 after the last one you've watched in Plex. One that's already on your server is never downloaded again.</p>
+
+    <div x-show="loading" class="py-10 text-center text-gray-500 text-sm">
+      <i class="fa-solid fa-spinner fa-spin mr-2"></i>Checking your Plex watch history…
+    </div>
+
+    <div x-show="!loading && opts?.ok" class="space-y-2" role="radiogroup" aria-label="Where Dynamic starts">
+      <label class="flex items-start gap-3 p-3 rounded-xl cursor-pointer border transition-colors"
+             :class="mode === 'pilot' ? 'border-brand-500/60 bg-brand-600/10' : 'border-white/5 bg-surface-800/60'">
+        <input type="radio" value="pilot" x-model="mode" class="accent-brand-500 mt-1">
+        <span class="min-w-0">
+          <span class="block text-sm font-medium text-gray-100">From the pilot</span>
+          <span class="block text-xs text-gray-500" x-text="`Downloads ${pilotCode()}. Once you've watched it, the next 3 download as you go.`"></span>
+        </span>
+      </label>
+
+      <label class="flex items-start gap-3 p-3 rounded-xl border transition-colors"
+             :class="[mode === 'existing' ? 'border-brand-500/60 bg-brand-600/10' : 'border-white/5 bg-surface-800/60', opts?.existing_start ? 'cursor-pointer' : 'opacity-60']">
+        <input type="radio" value="existing" x-model="mode" :disabled="!opts?.existing_start" class="accent-brand-500 mt-1">
+        <span class="min-w-0">
+          <span class="block text-sm font-medium text-gray-100">From where I am in Plex</span>
+          <span class="block text-xs" :class="opts?.latest ? 'text-gray-400' : 'text-gray-500'" x-text="existingText()"></span>
+        </span>
+      </label>
+
+      <label class="flex items-start gap-3 p-3 rounded-xl cursor-pointer border transition-colors"
+             :class="mode === 'manual' ? 'border-brand-500/60 bg-brand-600/10' : 'border-white/5 bg-surface-800/60'">
+        <input type="radio" value="manual" x-model="mode" class="accent-brand-500 mt-1">
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-medium text-gray-100">Choose where to start</span>
+          <span class="block text-xs text-gray-500" x-text="mode === 'manual' && start() ? `Downloads ${windowText()}, then keeps 3 ahead as you watch.` : 'Downloads that episode and the 2 after it, then keeps 3 ahead as you watch.'"></span>
+          <span x-show="mode === 'manual'" class="flex flex-wrap gap-2 mt-2" @click.stop>
+            <select x-model.number="season" @change="episode = (episodesIn(season)[0] || {}).episode || 1" aria-label="Season"
+                    class="bg-surface-800 border border-surface-600 rounded-lg px-2.5 py-2 text-sm text-gray-200">
+              <template x-for="s in opts?.seasons || []" :key="s"><option :value="s" x-text="`Season ${s}`" :selected="s === season"></option></template>
+            </select>
+            <select x-show="episodesIn(season).length" x-model.number="episode" aria-label="Episode"
+                    class="flex-1 min-w-0 bg-surface-800 border border-surface-600 rounded-lg px-2.5 py-2 text-sm text-gray-200">
+              <template x-for="e in episodesIn(season)" :key="e.episode">
+                <option :value="e.episode" :selected="e.episode === episode" x-text="`${String(e.episode).padStart(2, '0')}  ${e.title || ''}${e.watched ? '  · watched' : ''}`"></option>
+              </template>
+            </select>
+            <input x-show="!episodesIn(season).length" type="number" min="1" x-model.number="episode" aria-label="Episode number"
+                   class="w-24 bg-surface-800 border border-surface-600 rounded-lg px-2.5 py-2 text-sm text-gray-200">
+          </span>
+        </span>
+      </label>
+      <p x-show="!opts?.account?.ok && opts?.account?.error" class="text-[11px] text-gray-500 px-1" x-text="`Plex account history: ${opts?.account?.error}`"></p>
+    </div>
+
+    <!-- Later episodes Plex already has as watched: the user decides -->
+    <div x-show="!loading && opts?.ok && start() && later().length" class="mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25">
+      <p class="text-sm text-amber-100" x-text="laterText()"></p>
+      <div class="space-y-1.5 mt-2">
+        <label class="flex items-start gap-2 text-sm text-gray-200 cursor-pointer">
+          <input type="radio" value="reset" x-model="reset" class="accent-brand-500 mt-1">
+          <span x-text="`Mark them unwatched — start at ${code(...(start() || [1, 1]))}`"></span>
+        </label>
+        <label class="flex items-start gap-2 text-sm text-gray-200 cursor-pointer">
+          <input type="radio" value="keep" x-model="reset" class="accent-brand-500 mt-1">
+          <span x-text="`Keep them watched — Dynamic carries on after ${furthestCode()}`"></span>
+        </label>
+      </div>
+      <p class="text-[11px] text-amber-200/70 mt-1.5">This changes your Plex account, so every Plex server (Tower too) shows them unwatched.</p>
+    </div>
+
+    <div x-show="error" x-cloak class="mt-4 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm" x-text="error"></div>
+
+    <div class="flex gap-2 mt-5">
+      <button @click="close()" class="flex-1 py-2.5 rounded-xl bg-surface-700 hover:bg-surface-600 text-gray-300 text-sm font-medium">Cancel</button>
+      <button @click="confirm()" :disabled="!ready() || busy"
+              class="flex-1 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-sm font-semibold">
+        <i class="fa-solid mr-1" :class="busy ? 'fa-spinner fa-spin' : 'fa-forward'"></i><span x-text="cfg.confirmLabel || 'Start Dynamic'"></span>
+      </button>
     </div>
   </div>
 </div>
@@ -303,6 +397,9 @@
   window.openAddModal = (cfg) => window.dispatchEvent(new CustomEvent('dd-add', { detail: cfg }));
   window.openReleaseModal = (cfg) => window.dispatchEvent(new CustomEvent('dd-releases', { detail: cfg }));
   window.ddAddedBanner = (b) => window.dispatchEvent(new CustomEvent('dd-banner', { detail: b }));
+  // openDynamicSetup({ seriesId | tvdbId/tmdbId, title?, confirmLabel?, onConfirm: async (choice) => ({ok, error}) })
+  //   choice = { mode: 'pilot'|'existing'|'manual', start: [season, episode], reset, reset_ids, summary }
+  window.openDynamicSetup = (cfg) => window.dispatchEvent(new CustomEvent('dd-dynamic', { detail: cfg }));
 
   // For buttons that carry their item in (HTML-escaped) data-* attributes:
   //   data-kind="sonarr|radarr" data-tmdb-id / data-tvdb-id data-title data-year
@@ -330,6 +427,117 @@
   };
 
   const optionsCache = {};
+
+  window.dynamicSetup = function () {
+    const code = (s, e) => `S${String(s).padStart(2, '0')}E${String(e).padStart(2, '0')}`;
+    const after = (a, b) => a.season > b[0] || (a.season === b[0] && a.episode >= b[1]);
+    return {
+      visible: false, loading: false, busy: false, error: '', cfg: {}, opts: null, mode: '', season: 1, episode: 1, reset: '',
+      code, opened: 0,
+      async open(cfg) {
+        const opened = ++this.opened;  // a slow answer for a box opened earlier is dropped
+        Object.assign(this, { cfg: cfg || {}, visible: true, loading: true, busy: false, error: '', opts: null, mode: '', reset: '' });
+        const q = new URLSearchParams();
+        if (this.cfg.seriesId) q.set('series_id', this.cfg.seriesId);
+        if (this.cfg.tvdbId) q.set('tvdb_id', this.cfg.tvdbId);
+        if (this.cfg.tmdbId) q.set('tmdb_id', this.cfg.tmdbId);
+        let opts;
+        try {
+          opts = await (await fetch(`/shows/dynamic/options/?${q}`)).json();
+        } catch (e) {
+          opts = { ok: false, error: "Couldn't load the show's episodes" };
+        }
+        if (opened !== this.opened) return;
+        this.opts = opts;
+        if (!opts.ok) this.error = opts.error || 'Failed';
+        this.season = (opts.seasons || [])[0] || 1;
+        this.episode = (this.episodesIn(this.season)[0] || {}).episode || 1;
+        this.mode = !opts.ok ? '' : opts.existing_start ? 'existing' : 'pilot';
+        this.loading = false;
+      },
+      close() {
+        this.visible = false;
+        if (this.cfg.onCancel) this.cfg.onCancel();
+      },
+      episodes() { return this.opts?.episodes || []; },
+      episodesIn(s) { return this.episodes().filter(e => e.season === Number(s)); },
+      pilotCode() { const f = this.episodes()[0]; return f ? code(f.season, f.episode) : 'S01E01'; },
+      start() {
+        if (this.mode === 'pilot') { const f = this.episodes()[0]; return f ? [f.season, f.episode] : [1, 1]; }
+        if (this.mode === 'existing') return this.opts?.existing_start || null;
+        if (this.mode === 'manual' && this.season >= 1 && this.episode >= 1) return [Number(this.season), Number(this.episode)];
+        return null;
+      },
+      // What's fetched at first: the pilot alone, or the start and the 2 after it
+      windowText() {
+        const st = this.start();
+        if (!st) return '';
+        const count = this.mode === 'pilot' ? 1 : 3;
+        const eps = this.episodes().filter(e => after(e, st)).slice(0, count);
+        if (!eps.length) return code(...st);
+        const first = eps[0], last = eps[eps.length - 1];
+        if (first === last) return code(first.season, first.episode);
+        return first.season === last.season ? `${code(first.season, first.episode)}–E${String(last.episode).padStart(2, '0')}`
+          : `${code(first.season, first.episode)}–${code(last.season, last.episode)}`;
+      },
+      when(ts) {
+        if (!ts) return '';
+        const d = new Date(ts * 1000), today = new Date();
+        const days = Math.round((new Date(today.toDateString()) - new Date(d.toDateString())) / 86400000);
+        if (days === 0) return `today ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+        if (days === 1) return 'yesterday';
+        return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
+      },
+      existingText() {
+        const l = this.opts?.latest;
+        if (!l) return this.opts?.account?.ok ? 'Plex has no watch history for this show yet' : "Your Plex watch history for this show isn't available";
+        const watched = `Last watched ${code(l.season, l.episode)}${l.last_viewed ? ` · ${this.when(l.last_viewed)}` : ''}`;
+        if (this.opts.at_end) return `${watched} — the last episode, so there's nothing to download yet`;
+        return `${watched} — downloads ${this.mode === 'existing' ? this.windowText() : 'the next 3'}`;
+      },
+      later() {
+        const st = this.start();
+        return st ? this.episodes().filter(e => e.watched && after(e, st)) : [];
+      },
+      laterText() {
+        // Alpine evaluates this while the box is hidden too, before there's a start
+        const st = this.start(), later = this.later();
+        if (!st || !later.length) return '';
+        const list = later.slice(0, 6).map(e => code(e.season, e.episode)).join(', ') + (later.length > 6 ? ` and ${later.length - 6} more` : '');
+        return `Plex has ${later.length} episode${later.length === 1 ? '' : 's'} from ${code(...st)} on marked as watched: ${list}.`;
+      },
+      furthestCode() { const later = this.later(); const f = later[later.length - 1]; return f ? code(f.season, f.episode) : ''; },
+      // "Keep them watched": carry on after the furthest of them — Dynamic is
+      // told that start, since this server may not have those marks itself
+      carryStart() {
+        const later = this.later(), f = later[later.length - 1];
+        if (!f) return null;
+        const next = this.episodes().find(e => e.season > f.season || (e.season === f.season && e.episode > f.episode));
+        return next ? [next.season, next.episode] : [f.season, f.episode + 1];
+      },
+      ready() { return !!this.opts?.ok && !!this.mode && !!this.start() && (!this.later().length || !!this.reset); },
+      summary(keep) {
+        if (keep) return `carries on after ${this.furthestCode()}, 3 ahead as you watch`;
+        return this.mode === 'pilot' ? `getting ${this.windowText()} — the next 3 follow once you've watched it`
+          : `getting ${this.windowText()}, then 3 ahead as you watch`;
+      },
+      async confirm() {
+        if (this.busy) return;
+        const later = this.later();
+        const reset = later.length > 0 && this.reset === 'reset';
+        const keep = later.length > 0 && this.reset === 'keep';
+        const choice = keep
+          ? { mode: 'manual', start: this.carryStart(), reset: false, reset_ids: [], summary: this.summary(true) }
+          : { mode: this.mode, start: this.start(), reset, reset_ids: reset ? later.map(e => e.id).filter(Boolean) : [], summary: this.summary() };
+        this.busy = true;
+        this.error = '';
+        const r = await this.cfg.onConfirm(choice);
+        this.busy = false;
+        if (r && r.ok === false) { this.error = r.error || 'Failed'; return; }
+        this.visible = false;
+      },
+    };
+  };
 
   window.arrAddModal = function () {
     return {
@@ -413,30 +621,41 @@
         if (this.cfg.kind === 'radarr') return this.released() ? 'Downloads it now' : 'Grabs it on release';
         return this.form.monitor === 'future' ? 'Downloads new episodes' : 'Downloads monitored episodes';
       },
-      async submit(mode) {
+      openDynamic() {
+        // Dynamic's own box asks where to start; the show is added once that's confirmed
+        openDynamicSetup({
+          tvdbId: this.cfg.tvdbId || this.info?.tvdb_id, tmdbId: this.cfg.tmdbId, title: this.info?.title || this.cfg.title,
+          confirmLabel: 'Add & start Dynamic', onConfirm: (choice) => this.submit('dynamic', choice),
+        });
+      },
+      async submit(mode, choice) {
         // library: unmonitored, no search · pick: as set, then choose a release
         // plex: as set + search now · release: as set, then download cfg.release
+        // dynamic: Dynamic fetches from `choice` (Sonarr watches only the pilot, if that's the start)
         this.busy = mode;
         this.error = '';
         const kind = this.cfg.kind;
         const payload = { ...this.form, search: mode === 'plex' && this.form.monitor !== 'none' };
         if (mode === 'library') payload.monitor = 'none';
+        if (mode === 'dynamic') Object.assign(payload, { dynamic: choice, monitor: choice.mode === 'pilot' ? 'pilot' : 'none', search: false });
         if (this.cfg.tags) payload.tags = this.cfg.tags;
         if (this.cfg.tvdbId) payload.tvdb_id = this.cfg.tvdbId;
         if (this.cfg.tmdbId) payload.tmdb_id = this.cfg.tmdbId;
         const d = await ddPost(kind === 'sonarr' ? '/shows/add/' : '/movies/add/', payload);
         this.busy = null;
-        if (d.status === 'error' || d.ok === false) { this.error = d.message || d.error || 'Failed'; return; }
+        if (d.status === 'error' || d.ok === false) { this.error = d.message || d.error || 'Failed'; return { ok: false, error: this.error }; }
         this.done = true;
         this.visible = false;
-        const added = { ...d, kind, mode, poster: this.poster() };
+        const added = { ...d, kind, mode, poster: this.poster(), dynamic: choice };
         if (this.cfg.onAdded) this.cfg.onAdded(added);
         if (mode === 'release') return;  // the caller downloads the release
         if (mode === 'pick') return this.pickRelease(added);
         ddAddedBanner({ ...added, message: this.addedMessage(added) });
+        return { ok: true };
       },
       addedMessage(d) {
         if (d.status === 'exists') return 'Already in your library';
+        if (d.mode === 'dynamic') return `Dynamic: ${d.dynamic.summary}`;
         if (d.mode === 'library') return 'In your library — not monitored, nothing will download';
         if (this.cfg.kind === 'radarr') return this.released() ? 'Searching for it now — it appears in Plex once downloaded' : "Radarr will grab it once it's released";
         return this.form.monitor === 'future' ? 'New episodes will download as they air' : 'Searching for monitored episodes now';

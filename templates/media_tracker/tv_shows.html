@@ -51,6 +51,7 @@
        data-missing="{% if show.missing %}1{% endif %}"
        data-monitored="{% if show.monitored %}1{% endif %}"
        data-favourite="{% if show.favourite %}1{% endif %}"
+       data-dynamic="{% if show.dynamic %}1{% endif %}"
        x-data="{ menuOpen: false }">
     <a href="{% url 'tv_show_detail' show.id %}">
       <div class="relative rounded-xl overflow-hidden bg-surface-800 poster-glow aspect-[2/3]">
@@ -179,6 +180,7 @@ initLibraryFilter({
     if (s === 'missing') return card.dataset.missing === '1';
     if (s === 'unmonitored') return card.dataset.monitored !== '1';
     if (s === 'favourite') return card.dataset.favourite === '1';
+    if (s === 'dynamic') return card.dataset.dynamic === '1';
     return card.dataset.status === s;
   },
 });

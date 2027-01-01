@@ -89,3 +89,67 @@ def remove_malware_downloads():
             )
 
     return f'blocklisted {len(removed)}: {", ".join(removed)}' if removed else 'nothing to remove'
+
+
+# Dynamic shows (apps.arr.dynamic). Neither keeps a result: the minute check
+# would bury every other task under Settings → Background Tasks → Recent.
+# The grabs they lead to show up in the Activity log, from Sonarr's webhook.
+
+@shared_task(name='sync_dynamic_shows', ignore_result=True)
+def sync_dynamic_shows():
+    """Every minute, and on Plex's webhook: bring each Dynamic show up to date.
+    A run still going when the next is due (a slow Plex) makes that one skip,
+    and a worker on other code than the database's waits until it's restarted."""
+    from django.core.cache import cache
+
+    from .clients import ArrError
+    from .dynamic import OUT_OF_DATE, out_of_date, sync
+    from .models import DynamicShow
+    from .services import is_configured, sonarr
+
+    if not is_configured('sonarr') or not cache.add('dynamic_sync_all', 1, 300):
+        return
+    try:
+        why = out_of_date()
+        if why:
+            log.warning('sync_dynamic_shows: waiting — %s', why)
+            return
+        cache.delete(OUT_OF_DATE)
+        in_sonarr = None
+        for show in DynamicShow.objects.all():
+            try:
+                sync(show.series_id)
+            except ArrError as e:
+                if e.status is None:
+                    # Sonarr didn't answer at all: the rest would only wait out the same timeout
+                    log.warning('sync_dynamic_shows: stopping this run — %s', e)
+                    break
+                if e.status != 404:
+                    log.warning('sync_dynamic_shows: %s — %s', show, e)
+                    continue
+                # A 404 can also be the wrong app at Sonarr's address, or a proxy
+                # while Sonarr restarts — only Sonarr's own list says it's gone
+                if in_sonarr is None:
+                    try:
+                        in_sonarr = {s['id'] for s in sonarr().series_list()}
+                    except ArrError:
+                        in_sonarr = set()
+                if in_sonarr and show.series_id not in in_sonarr:
+                    log.info('sync_dynamic_shows: %s is gone from Sonarr — no longer Dynamic', show)
+                    show.delete()
+                else:
+                    log.warning('sync_dynamic_shows: %s — %s', show, e)
+    finally:
+        cache.delete('dynamic_sync_all')
+
+
+@shared_task(bind=True, name='sync_dynamic_show', ignore_result=True, max_retries=12)
+def sync_dynamic_show(self, series_id):
+    """One Dynamic show — after episodes are marked, once it's been added, or
+    when switching it on found another sync running. A just-added show has
+    no episodes until Sonarr's first refresh, so this waits for them."""
+    from .dynamic import sync
+
+    result = sync(series_id)
+    if result and (result.get('busy') or result.get('no_episodes')):
+        raise self.retry(countdown=15)

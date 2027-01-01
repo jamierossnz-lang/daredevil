@@ -145,6 +145,27 @@
       </div>
     </div>
 
+    <!-- Webhook: Plex says the moment an episode is finished (Dynamic shows move on straight away) -->
+    <div class="border-t border-surface-700 pt-4 mb-4" x-data="plexWebhook()" x-init="load()">
+      <label class="block text-xs text-gray-500 mb-1">
+        <i class="fa-solid fa-bolt mr-1"></i>Webhook (Plex Pass)
+      </label>
+      <p class="text-xs text-gray-600 mb-2">Plex tells Daredevil as soon as you finish an episode, so Dynamic shows move on straight away rather than within a minute. Use an address the Plex server can reach Daredevil on, e.g. <code class="text-brand-400">http://192.168.1.10:8000/…</code></p>
+      <div class="flex flex-col sm:flex-row gap-2">
+        <input type="text" autocapitalize="none" autocorrect="off" spellcheck="false" x-model="url" aria-label="Webhook address"
+               class="flex-1 min-w-0 bg-surface-800 border border-surface-600 rounded-xl px-3 py-2 text-sm text-gray-200 font-mono focus:outline-none focus:border-brand-500 transition-colors">
+        <div class="flex gap-2">
+          <button type="button" @click="connect()" :disabled="busy || !loaded"
+                  class="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-sm font-medium">
+            <i class="fa-solid mr-1" :class="busy ? 'fa-spinner fa-spin' : 'fa-link'"></i><span x-text="registered.length ? 'Update' : 'Connect'"></span>
+          </button>
+          <button type="button" x-show="registered.length" @click="disconnect()" :disabled="busy"
+                  class="px-4 py-2 rounded-xl bg-surface-700 hover:bg-surface-600 disabled:opacity-50 text-gray-300 text-sm font-medium">Remove</button>
+        </div>
+      </div>
+      <p class="text-xs mt-1.5 [overflow-wrap:anywhere]" :class="error ? 'text-red-400' : registered.length ? 'text-green-400' : 'text-gray-600'" x-text="status()"></p>
+    </div>
+
     <div class="border-t border-surface-700 pt-4">
       <label class="block text-xs text-gray-500 mb-1">
         <i class="fa-solid fa-key mr-1"></i>First-Run Claim Token
@@ -417,6 +438,43 @@ function appearanceSettings() {
       }
       localStorage.setItem('dd-mobile-nav', JSON.stringify(this.mobileNav));
       window.ddMobileNav.render();
+    },
+  };
+}
+
+function plexWebhook() {
+  // Webhooks are kept with the Plex account on plex.tv, so this asks there
+  return {
+    url: '', registered: [], error: '', busy: false, loaded: false,
+    async load() {
+      try {
+        const d = await (await fetch('/plex/settings/webhook/')).json();
+        this.registered = d.registered || [];
+        this.error = d.error || '';
+        // Plex has to reach Daredevil itself — start from the address this page is on
+        this.url = this.registered[0] || `${location.origin}${d.path}`;
+      } catch (e) { this.error = "Couldn't load the webhook settings"; }
+      this.loaded = true;
+    },
+    async send(path, data) {
+      this.busy = true;
+      const d = await ddPost(path, data);
+      this.busy = false;
+      if (!d.ok) { this.error = d.error || 'Failed'; return false; }
+      this.error = '';
+      this.registered = d.registered || [];
+      return true;
+    },
+    async connect() {
+      if (await this.send('/plex/settings/webhook/connect/', { url: this.url.trim() })) ddToast('Plex now tells Daredevil when an episode is finished');
+    },
+    async disconnect() {
+      if (await this.send('/plex/settings/webhook/disconnect/', {})) ddToast('Webhook removed from Plex');
+    },
+    status() {
+      if (!this.loaded) return 'Checking with plex.tv…';
+      if (this.error) return this.error;
+      return this.registered.length ? `Connected — Plex posts to ${this.registered[0]}` : 'Not connected';
     },
   };
 }

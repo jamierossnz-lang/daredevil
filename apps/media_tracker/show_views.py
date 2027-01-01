@@ -7,7 +7,7 @@ a file, remove the show) is sent straight back to Sonarr's API. Sonarr does
 the monitoring, searching, grabbing (via qBittorrent) and importing.
 """
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import timedelta
 
 from django.http import Http404, JsonResponse
@@ -15,6 +15,7 @@ from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
+from apps.arr import dynamic
 from apps.arr.clients import ArrError
 from apps.arr.http import json_body as _body, json_error as _fail
 from apps.arr.queue import queue_entry
@@ -25,6 +26,10 @@ from apps.arr.services import (
     set_episodes_monitored, set_season_monitored, set_series_monitored, sonarr, tag_ids, toggle_favourite,
     update_media_fields, wait_for_episodes,
 )
+from apps.arr.models import DynamicShow
+from apps.arr.tasks import sync_dynamic_show
+from apps.plex.account import AccountUnavailable
+from apps.plex.watched import PlexUnavailable, episode_states, set_watched, show_guid
 
 log = logging.getLogger('daredevil.shows')
 
@@ -35,6 +40,7 @@ STATUS_FILTERS = [
     ('missing', 'Missing episodes'),
     ('unmonitored', 'Unmonitored'),
     ('favourite', 'Favourites'),
+    ('dynamic', 'Dynamic'),
 ]
 
 
@@ -44,7 +50,7 @@ def _not_configured(request, template='media_tracker/arr_not_configured.html'):
 
 # ── View-model helpers ────────────────────────────────────────────────────────
 
-def _series_card(s, fav_tag=None, for_you_tag=None):
+def _series_card(s, fav_tag=None, for_you_tag=None, dynamic=False):
     stats = s.get('statistics') or {}
     files = stats.get('episodeFileCount', 0)
     wanted = stats.get('episodeCount', 0)
@@ -59,6 +65,7 @@ def _series_card(s, fav_tag=None, for_you_tag=None):
         'monitored': bool(s.get('monitored')),
         'favourite': fav_tag is not None and fav_tag in (s.get('tags') or []),
         'for_you': for_you_tag is not None and for_you_tag in (s.get('tags') or []),
+        'dynamic': dynamic,
         'added': parse_dt(s.get('added')),
         'files': files,
         'wanted': wanted,
@@ -74,7 +81,7 @@ def _series_card(s, fav_tag=None, for_you_tag=None):
     }
 
 
-def _episode_row(ep, queue_by_ep, now):
+def _episode_row(ep, queue_by_ep, now, states=None):
     air = parse_dt(ep.get('airDateUtc'))
     has_file = bool(ep.get('hasFile'))
     queued = queue_by_ep.get(ep['id'])
@@ -92,6 +99,7 @@ def _episode_row(ep, queue_by_ep, now):
     else:
         state = 'unmonitored'
     f = ep.get('episodeFile') or {}
+    plex = (states or {}).get((ep.get('seasonNumber'), ep.get('episodeNumber')))
     return {
         'id': ep['id'],
         'season': ep.get('seasonNumber'),
@@ -109,22 +117,38 @@ def _episode_row(ep, queue_by_ep, now):
         'state': state,
         'queue': queued,
         'aired': aired,
+        'watched': bool(plex and plex['watched']),
+        'in_plex': plex is not None,
     }
+
+
+# How long the page waits for Plex before going out without watched marks —
+# the page's first status poll then fills them in.
+PLEX_WAIT = 2.0
 
 
 def _build_detail(series_id):
     c = sonarr()
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
         f_series = pool.submit(c.series, series_id)
         f_eps = pool.submit(c.episodes, series_id, True, True)
         f_queue = pool.submit(c.queue_details, series_id)
         f_profiles = pool.submit(c.quality_profiles)
         f_fav = pool.submit(favourite_tag_id, c)
         series = f_series.result()
+        # Plex finds the show by its ids, so it's asked once the series is in
+        f_states = pool.submit(episode_states, series_id, series)
         episodes = f_eps.result()
         queue = _quiet(f_queue)
         profiles = _quiet(f_profiles)
         fav_tag = _quiet(f_fav, None)
+        try:
+            states, plex_pending = f_states.result(timeout=PLEX_WAIT), False
+        except FutureTimeout:
+            states, plex_pending = None, True
+    finally:
+        pool.shutdown(wait=False)  # a slow Plex finishes in the background
 
     queue_by_ep = {}
     for q in queue or []:
@@ -150,8 +174,9 @@ def _build_detail(series_id):
             'number': ep.get('seasonNumber', 0), 'label': f'Season {ep.get("seasonNumber", 0)}', 'monitored': False,
             'files': 0, 'wanted': 0, 'total': 0, 'size': '—', 'episodes': [],
         })
-        season['episodes'].append(_episode_row(ep, queue_by_ep, now))
+        season['episodes'].append(_episode_row(ep, queue_by_ep, now, states))
     for season in seasons.values():
+        season['watched'] = sum(1 for e in season['episodes'] if e['watched'])
         season['downloading'] = sum(1 for e in season['episodes'] if e['state'] == 'downloading')
         season['missing'] = sum(1 for e in season['episodes'] if e['state'] == 'missing')
         season['complete'] = season['total'] > 0 and season['files'] >= season['total']
@@ -177,8 +202,22 @@ def _build_detail(series_id):
         'imdb_id': series.get('imdbId') or '',
         'first_aired': parse_dt(series.get('firstAired')),
         'ended': bool(series.get('ended')),
+        'plex_ok': states is not None,
+        'plex_pending': plex_pending,
+        'dynamic': _dynamic_status(series_id, episodes, states, queue_by_ep, now, pending=plex_pending),
     })
     return card, ordered, profiles or [], queue_by_ep
+
+
+def _dynamic_status(series_id, episodes, states, queued, now, pending=False):
+    """The Dynamic panel's line (start, last watched, next up) — None when
+    the show isn't Dynamic. pending: Plex hasn't answered yet (not "didn't")."""
+    show = DynamicShow.objects.filter(series_id=series_id).first()
+    if show is None:
+        return None
+    if pending:
+        return {**dynamic.summary(dynamic.plan([], {}, set(), now), show), 'pending': True}
+    return dynamic.status(show, episodes, states, set(queued), now)
 
 
 _UNSET = object()
@@ -204,8 +243,9 @@ def tv_shows(request):
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_series, f_tags = pool.submit(c.series_list), pool.submit(c.tags)
             series, tags = f_series.result(), {(t.get('label') or '').lower(): t['id'] for t in f_tags.result()}
-        shows = sorted((_series_card(s, tags.get(FAVOURITE_TAG), tags.get(FOR_YOU_TAG)) for s in series),
-                       key=lambda s: s['sort_title'])
+        dynamic_ids = set(DynamicShow.objects.values_list('series_id', flat=True))
+        shows = sorted((_series_card(s, tags.get(FAVOURITE_TAG), tags.get(FOR_YOU_TAG), s['id'] in dynamic_ids)
+                        for s in series), key=lambda s: s['sort_title'])
     except ArrError as e:
         error = str(e)
     return render(request, 'media_tracker/tv_shows.html', {
@@ -338,20 +378,39 @@ def show_add(request):
     search = _opt('search')
     season_folder = _opt('season_folder')
     labels = data.get('tags') if isinstance(data.get('tags'), list) else []
+    choice = None
+    if isinstance(data.get('dynamic'), dict):
+        try:
+            choice = _dynamic_choice(data['dynamic'])
+        except ValueError as e:
+            return JsonResponse({'status': 'error', 'message': str(e)}, status=400)
+    monitor = _opt('monitor')
+    if choice:
+        # Dynamic fetches as you watch: Sonarr watches for the pilot only when
+        # starting there, searches nothing itself, and doesn't monitor new seasons
+        monitor, search = ('pilot' if choice[0] == DynamicShow.Mode.PILOT else 'none'), False
     try:
         series, created = add_series(
             tvdb_id=int(tvdb_id) if tvdb_id.isdigit() else None,
             tmdb_id=int(tmdb_id) if tmdb_id.isdigit() else None,
             quality_profile_id=_opt('quality_profile_id'),
             root_folder=_opt('root_folder'),
-            monitor=_opt('monitor'),
+            monitor=monitor,
             series_type=_opt('series_type'),
             season_folder=None if season_folder is None else str(season_folder).lower() in ('1', 'true', 'on'),
-            search=None if search is None else str(search).lower() in ('1', 'true', 'on'),
+            search=None if search is None else search is True or str(search).lower() in ('1', 'true', 'on'),
             tags=tag_ids('sonarr', labels) if labels else None,
+            monitor_new_items='none' if choice else None,
         )
+        if choice:
+            mode, start, reset, reset_ids = choice
+            dynamic.switch_on(series['id'], series.get('title') or '', mode, start, reset, reset_ids)
+            # Fetches the start once Sonarr has the episode list
+            sync_dynamic_show.apply_async((series['id'],), countdown=5)
     except ArrError as e:
         return JsonResponse({'status': 'error', 'message': str(e)}, status=400)
+    except (AccountUnavailable, PlexUnavailable) as e:
+        return JsonResponse({'status': 'error', 'message': f"Added, but Dynamic isn't on: couldn't mark episodes unwatched — {e}"}, status=400)
     return JsonResponse({
         'status': 'added' if created else 'exists',
         'pk': series.get('id'),
@@ -547,6 +606,7 @@ def show_delete(request, series_id):
     delete_files = str(data.get('delete_files', '')).lower() in ('1', 'true', 'on')
     try:
         sonarr().delete_series(series_id, delete_files=delete_files)
+        DynamicShow.objects.filter(series_id=series_id).delete()
         invalidate_library('sonarr')
         return JsonResponse({'ok': True})
     except ArrError as e:
@@ -554,16 +614,186 @@ def show_delete(request, series_id):
 
 
 def show_status(request, series_id):
-    """Live poll for the detail page — what's downloading right now and
-    which episodes have files, so badges update without a reload."""
+    """Live poll for the detail page — what's downloading right now, which
+    episodes have files and which have been watched in Plex, so badges
+    update without a reload. watched / in_plex are only to be used when
+    plex_ok: if Plex didn't answer they're empty, not "nothing watched"."""
     try:
         c = sonarr()
-        queue = c.queue_details(series_id)
-        has_file = [e['id'] for e in c.episodes(series_id) if e.get('hasFile')]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_eps = pool.submit(c.episodes, series_id)
+            f_queue = pool.submit(c.queue_details, series_id)
+            # The series is only needed when Plex's key for it isn't remembered
+            f_states = pool.submit(episode_states, series_id, lambda: c.series(series_id))
+            episodes, queue, states = f_eps.result(), f_queue.result(), f_states.result()
     except ArrError as e:
         return _fail(e, status=200)
+    queue_by_ep = {q['episodeId']: queue_entry(q) for q in queue if q.get('episodeId')}
+    by_number = {(e.get('seasonNumber'), e.get('episodeNumber')): e['id'] for e in episodes}
+    in_plex = {by_number[k]: st for k, st in (states or {}).items() if k in by_number}
     return JsonResponse({
         'ok': True,
-        'queue': {q['episodeId']: queue_entry(q) for q in queue if q.get('episodeId')},
-        'has_file': has_file,
+        'queue': queue_by_ep,
+        'has_file': [e['id'] for e in episodes if e.get('hasFile')],
+        'plex_ok': states is not None,
+        'in_plex': list(in_plex),
+        'watched': [ep_id for ep_id, st in in_plex.items() if st['watched']],
+        'dynamic': _dynamic_status(series_id, episodes, states, queue_by_ep, timezone.now()),
     })
+
+
+# ── Watched (Plex) and Dynamic ────────────────────────────────────────────────
+
+@require_POST
+def episodes_watched(request, series_id):
+    """Mark episodes watched or unwatched. It's written to Plex — the one
+    record of what's been watched — and a Dynamic show moves along with it."""
+    data = _body(request)
+    ids = {int(i) for i in data.get('episode_ids', []) if str(i).isdigit()}
+    if not ids:
+        return _fail('No episodes given')
+    watched = bool(data.get('watched', True))
+    try:
+        c = sonarr()
+        series = c.series(series_id)
+        numbers = sorted((e.get('seasonNumber'), e.get('episodeNumber')) for e in c.episodes(series_id) if e['id'] in ids)
+    except ArrError as e:
+        return _fail(e)
+    states = episode_states(series_id, series)
+    if states is None:
+        return _fail("Plex didn't answer — check it in App Settings")
+    rating_keys = [states[n]['rating_key'] for n in numbers if n in states]
+    if not rating_keys:
+        return _fail(f"Plex doesn't have {'this episode' if len(ids) == 1 else 'these episodes'} yet")
+    try:
+        set_watched(rating_keys, watched)
+    except Exception as e:
+        log.warning('episodes_watched(%s): %s', series_id, e)
+        return _fail(f'Plex: {e}')
+    if DynamicShow.objects.filter(series_id=series_id).exists():
+        sync_dynamic_show.delay(series_id)
+    n = len(rating_keys)
+    return JsonResponse({'ok': True, 'message': f'Marked {n} episode{"s" if n != 1 else ""} '
+                                                f'{"watched" if watched else "unwatched"} in Plex'})
+
+
+_MODES = {m.value for m in DynamicShow.Mode}
+
+
+def _dynamic_choice(data):
+    """(mode, start, reset, reset_ids) from the Dynamic box, or ValueError."""
+    mode = data.get('mode')
+    if mode not in _MODES:
+        raise ValueError('Pick how Dynamic should start')
+    start = data.get('start') or ([1, 1] if mode == DynamicShow.Mode.PILOT else None)
+    if not (isinstance(start, list) and len(start) == 2 and all(isinstance(x, int) and x >= 1 for x in start)):
+        raise ValueError('Pick the episode Dynamic should start at')
+    reset_ids = [i for i in data.get('reset_ids') or [] if isinstance(i, str)]
+    return mode, (start[0], start[1]), data.get('reset') is True, reset_ids
+
+
+def dynamic_options(request):
+    """
+    What the Dynamic box offers for a show: its episodes, and what the Plex
+    account has watched — from plex.tv, so it covers episodes this server
+    doesn't have; this server's own record when plex.tv can't be asked.
+    ?series_id= for a show in Sonarr, ?tvdb_id= / ?tmdb_id= for one being added.
+    """
+    from apps.plex import account
+
+    series_id, tvdb_id, tmdb_id = (request.GET.get(k, '') for k in ('series_id', 'tvdb_id', 'tmdb_id'))
+    try:
+        c = sonarr()
+        if series_id.isdigit():
+            series = c.series(int(series_id))
+            sonarr_eps = [e for e in c.episodes(series['id']) if e.get('seasonNumber', 0) > 0]
+        elif tvdb_id.isdigit() or tmdb_id.isdigit():
+            results = c.lookup(f'tvdb:{tvdb_id}' if tvdb_id.isdigit() else f'tmdb:{tmdb_id}')
+            if not results:
+                return _fail('Sonarr could not find this show', status=200)
+            series, sonarr_eps = results[0], []
+        else:
+            return _fail('No show given')
+    except ArrError as e:
+        return _fail(e, status=200)
+
+    in_sonarr = bool(series.get('id'))
+    history, account_error = None, ''
+    try:
+        show_id = account.find_show(series, show_guid(series['id'], series) if in_sonarr else None)
+        if show_id:
+            history = account.history(show_id)
+        else:
+            account_error = "Plex couldn't match this show to your watch history"
+    except account.AccountUnavailable as e:
+        account_error = str(e)
+
+    # Sonarr's numbering for a show it has (Plex goes by it too); plex.tv's
+    # for one being added. Watched state from the account, or — when plex.tv
+    # can't be asked — from this server.
+    by_key = {(e['season'], e['episode']): e for e in (history or {}).get('episodes', [])}
+    if in_sonarr:
+        local = {} if history else (episode_states(series['id'], series) or {})
+        episodes = []
+        for e in sorted(sonarr_eps, key=lambda e: (e['seasonNumber'], e['episodeNumber'])):
+            k = (e['seasonNumber'], e['episodeNumber'])
+            seen = by_key.get(k) if history else local.get(k)
+            episodes.append({
+                'season': k[0], 'episode': k[1], 'title': e.get('title') or '',
+                'id': (by_key.get(k) or {}).get('id', ''),
+                'watched': bool(seen and seen['watched']), 'last_viewed': (seen or {}).get('last_viewed'),
+            })
+    else:
+        episodes = (history or {}).get('episodes', [])
+
+    latest = dynamic.latest_watched(episodes)
+    existing_start = dynamic.first_after(episodes, (latest['season'], latest['episode'])) if latest else None
+    seasons = sorted({e['season'] for e in episodes}) or \
+        sorted(s['seasonNumber'] for s in series.get('seasons', []) if s.get('seasonNumber', 0) > 0)
+    return JsonResponse({
+        'ok': True,
+        'title': series.get('title') or '',
+        'account': {'ok': history is not None, 'error': account_error},
+        'seasons': seasons,
+        'episodes': episodes,
+        'latest': latest,
+        # Watched right to the last episode: nothing to start from (yet)
+        'existing_start': list(existing_start) if existing_start else None,
+        'at_end': bool(latest) and not existing_start,
+    })
+
+
+@require_POST
+def show_dynamic(request, series_id):
+    """
+    {dynamic: false} switches Dynamic off, which changes nothing else.
+    {dynamic: true, mode, start, reset, reset_ids} switches it on from the
+    Dynamic box's choice — marking unwatched first, if the user agreed, the
+    episodes from the start on that Plex has as watched — and fetches the
+    first episodes straight away.
+    """
+    data = _body(request)
+    if not data.get('dynamic'):
+        DynamicShow.objects.filter(series_id=series_id).delete()
+        return JsonResponse({'ok': True, 'message': 'Dynamic is off — nothing else about the show changed'})
+    try:
+        mode, start, reset, reset_ids = _dynamic_choice(data)
+    except ValueError as e:
+        return _fail(e)
+    try:
+        series = sonarr().series(series_id)
+    except ArrError as e:
+        return _fail(f"Couldn't switch Dynamic on — {e}")
+    try:
+        dynamic.switch_on(series_id, series.get('title') or '', mode, start, reset, reset_ids, series)
+    except (AccountUnavailable, PlexUnavailable) as e:
+        return _fail(f"Couldn't mark those episodes unwatched — {e}")
+    # Dynamic is on from here: Sonarr not answering only delays the first fetch
+    try:
+        result = dynamic.sync(series_id)
+    except ArrError as e:
+        sync_dynamic_show.apply_async((series_id,), countdown=60)
+        return JsonResponse({'ok': True, 'message': f"Dynamic is on — it catches up when Sonarr answers ({e})"})
+    if result and (result.get('busy') or result.get('no_episodes')):
+        sync_dynamic_show.apply_async((series_id,), countdown=15)
+    return JsonResponse({'ok': True, 'message': dynamic.describe(result)})

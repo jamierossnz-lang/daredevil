@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import shutil
@@ -6,10 +7,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import requests
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.conf import settings
 from django.shortcuts import redirect, render
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .client import (
@@ -512,3 +514,109 @@ def thumb(request):
     except Exception as e:
         log.warning('thumb proxy failed for %r: %s', path, e)
         return HttpResponse(status=502)
+
+
+# ── Webhook (Plex Pass) ───────────────────────────────────────────────────────
+
+@csrf_exempt
+@require_POST
+def webhook(request, secret):
+    """
+    Plex → Daredevil. Plex posts here whenever something plays (a multipart
+    form, the event as JSON in its `payload` field). Finishing an episode
+    moves the Dynamic shows along straight away rather than at the next
+    minute's check. Exempt from the login (accounts.middleware): the secret
+    is the check, and the most a caller can do is start a sync.
+    """
+    from django.core.cache import cache
+    from django.utils.crypto import constant_time_compare
+
+    from apps.arr.tasks import sync_dynamic_shows
+    from .models import PlexWebhook
+
+    if not constant_time_compare(secret, PlexWebhook.get().secret):
+        return HttpResponseForbidden('bad secret')
+    try:
+        payload = json.loads(request.POST.get('payload') or '{}')
+    except ValueError:
+        return JsonResponse({'error': 'invalid JSON'}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({'error': 'expected a JSON object'}, status=400)
+    if payload.get('event') == 'media.scrobble' and (payload.get('Metadata') or {}).get('type') == 'episode':
+        cache.delete('plex_watching_shows')
+        # Plex sends this as it marks the episode watched — give it a moment
+        sync_dynamic_shows.apply_async(countdown=5)
+    return JsonResponse({'ok': True})
+
+
+def _webhook_path():
+    from django.urls import reverse
+    from .models import PlexWebhook
+    return reverse('plex:webhook', args=[PlexWebhook.get().secret])
+
+
+def _plex_account():
+    """The Plex account (on plex.tv) the App Settings token belongs to —
+    webhooks are kept with the account, not on the server."""
+    from plexapi.myplex import MyPlexAccount
+    _url, token = plex_credentials()
+    if not token:
+        raise ValueError('Add the Plex token above first')
+    return MyPlexAccount(token=token, timeout=10)
+
+
+def _plex_tv_error(e):
+    if isinstance(e, ValueError):
+        return str(e)
+    msg = str(e)
+    if msg.startswith('(401)'):
+        return 'plex.tv turned the Plex token down'
+    if msg.startswith('(403)'):
+        return 'plex.tv refused — webhooks need Plex Pass'
+    return f'plex.tv: {msg[:200] or type(e).__name__}'
+
+
+@require_GET
+def webhook_settings(request):
+    """App Settings → Plex: the address Plex should post to, and whether the
+    Plex account has it already."""
+    path = _webhook_path()
+    try:
+        registered, error = [u for u in _plex_account().webhooks() if path in u], ''
+    except Exception as e:
+        registered, error = [], _plex_tv_error(e)
+    return JsonResponse({'ok': True, 'path': path, 'registered': registered, 'error': error})
+
+
+@require_POST
+def webhook_connect(request):
+    """Add this Daredevil's address to the Plex account's webhooks, in place
+    of an older address for it. Another Daredevil's address on the same
+    account (a second server) is left alone."""
+    from urllib.parse import urlsplit
+    from apps.arr.http import json_body
+
+    target = (json_body(request).get('url') or '').strip()
+    path = _webhook_path()
+    parts = urlsplit(target)
+    if parts.scheme not in ('http', 'https') or not parts.hostname or not parts.path.endswith(path):
+        return JsonResponse({'ok': False, 'error': f'Give an address that ends in {path}'})
+    try:
+        account = _plex_account()
+        account.setWebhooks([u for u in account.webhooks() if path not in u] + [target])
+    except Exception as e:
+        log.warning('webhook_connect: %s', e)
+        return JsonResponse({'ok': False, 'error': _plex_tv_error(e)})
+    return JsonResponse({'ok': True, 'registered': [target]})
+
+
+@require_POST
+def webhook_disconnect(request):
+    path = _webhook_path()
+    try:
+        account = _plex_account()
+        account.setWebhooks([u for u in account.webhooks() if path not in u])
+    except Exception as e:
+        log.warning('webhook_disconnect: %s', e)
+        return JsonResponse({'ok': False, 'error': _plex_tv_error(e)})
+    return JsonResponse({'ok': True, 'registered': []})

@@ -22,6 +22,9 @@
     .ep-act { opacity: 0; }
     .ep-row:hover .ep-act, .ep-act:focus-visible { opacity: 1; }
   }
+  .ep-act:disabled { cursor: default; color: #48484a; background: #2c2c2e; }
+  /* Watched in Plex: dimmed, like the TV app */
+  .ep-row[data-watched="1"] .ep-title, .ep-row[data-watched="1"] .ep-still { opacity: .5; }
 </style>
 {% endblock %}
 
@@ -125,6 +128,27 @@
         </select>
       </label>
     </div>
+
+    <!-- Dynamic: a mode of its own, apart from the Download button and the monitoring above -->
+    <div class="mt-4 max-w-xl p-4 rounded-2xl bg-surface-800/60 border border-white/5">
+      <div class="flex items-start gap-3">
+        <i class="fa-solid fa-forward text-brand-300 w-5 text-center mt-0.5"></i>
+        <div class="flex-1 min-w-0">
+          <p class="text-sm text-gray-200">Dynamic</p>
+          <p class="text-xs text-gray-500" id="dynamicLine">
+            {% with d=show.dynamic %}{% if not d %}Downloads episodes as you watch — the next 3 after the last one you've watched in Plex.{% elif d.pending %}On — checking Plex…{% elif d.skipped %}On — waiting: {{ d.skipped }}{% elif d.last_watched %}Last watched {{ d.last_watched }} · {% if d.next %}next {{ d.next }}{% else %}you're up to date{% endif %}{% else %}Starting at {{ d.start }} · {% if d.next %}getting {{ d.next }}{% else %}nothing to get{% endif %}{% endif %}{% endwith %}
+          </p>
+        </div>
+        <button type="button" id="dynamicSwitch" onclick="setDynamic({{ show.dynamic|yesno:'false,true' }}, this)"
+                role="switch" aria-label="Dynamic" aria-checked="{{ show.dynamic|yesno:'true,false' }}"
+                class="relative w-11 h-6 rounded-full transition-colors flex-shrink-0 disabled:opacity-50 {% if show.dynamic %}bg-brand-600{% else %}bg-surface-600{% endif %}">
+          <span class="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform{% if show.dynamic %} translate-x-5{% endif %}"></span>
+        </button>
+      </div>
+      {% if show.dynamic and not show.monitored %}
+      <p class="text-xs text-gray-500 mt-2 pl-8">This show isn't monitored, so Sonarr won't grab a new episode the moment it's out — Dynamic searches for it once it has aired, then every hour.</p>
+      {% endif %}
+    </div>
     {% if show.path %}<p class="text-[11px] text-gray-600 font-mono mt-3 truncate" title="Path inside Sonarr">{{ show.path }}</p>{% endif %}
   </div>
 </section>
@@ -133,6 +157,12 @@
 {% if seasons %}
 <div x-data="{ active: {{ seasons.0.number }} }">
   <h2 class="text-[22px] font-bold tracking-tight text-white mb-3">Episodes</h2>
+  {% if not show.plex_ok and not show.plex_pending %}<p class="text-xs text-gray-500 -mt-2 mb-3"><i class="fa-solid fa-circle-info mr-1"></i>Which episodes you've watched comes from Plex, which didn't answer.</p>{% endif %}
+  <div id="refreshPill" class="hidden mb-3">
+    <button onclick="location.reload()" class="h-9 px-4 rounded-full bg-brand-600 hover:bg-brand-500 text-white text-[13px] font-semibold">
+      <i class="fa-solid fa-rotate mr-1.5"></i>Episodes updated — refresh
+    </button>
+  </div>
   <div class="overflow-x-auto -mx-4 px-4 lg:-mx-8 lg:px-8 mb-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
     <div class="flex gap-2 min-w-max">
       {% for season in seasons %}
@@ -148,7 +178,7 @@
   </div>
 
   {% for season in seasons %}
-  <div x-show="active === {{ season.number }}" x-cloak>
+  <div x-show="active === {{ season.number }}" x-cloak data-season="{{ season.number }}">
     <div class="glass rounded-2xl p-4 mb-3 flex flex-wrap items-center gap-3">
       <button onclick="setSeasonMonitored({{ season.number }}, {{ season.monitored|yesno:'false,true' }})"
               title="{% if season.monitored %}Stop monitoring this season{% else %}Monitor this season{% endif %}"
@@ -159,7 +189,7 @@
       <div class="flex-1 min-w-0">
         <p class="font-semibold text-gray-100 text-sm leading-tight">{{ season.label }}</p>
         <p class="text-xs text-gray-500 mt-0.5">
-          {{ season.files }} / {{ season.total }} on disk · {{ season.size }}
+          {{ season.files }} / {{ season.total }} on disk · {{ season.size }}<span data-watched-count>{% if season.watched %} · {{ season.watched }} watched{% endif %}</span>
           {% if season.downloading %} · <span class="text-blue-400 font-medium">{{ season.downloading }} downloading</span>{% endif %}
           {% if season.missing %} · <span class="text-orange-400 font-medium">{{ season.missing }} missing</span>{% endif %}
           {% if not season.monitored %} · <span class="text-gray-600">not monitored</span>{% endif %}
@@ -189,7 +219,7 @@
     <div class="glass rounded-2xl overflow-hidden divide-y divide-surface-700/30">
       {% for ep in season.episodes %}
       <div class="ep-row px-3 sm:px-4 py-3 hover:bg-surface-700/20 transition-colors group"
-           id="ep-{{ ep.id }}" data-ep="{{ ep.id }}" data-has-file="{% if ep.has_file %}1{% endif %}" data-queued="{% if ep.queue %}1{% endif %}">
+           id="ep-{{ ep.id }}" data-ep="{{ ep.id }}" data-has-file="{% if ep.has_file %}1{% endif %}" data-queued="{% if ep.queue %}1{% endif %}" data-watched="{% if ep.watched %}1{% endif %}">
         <input type="checkbox" class="ep-select accent-brand-500 flex-shrink-0 [grid-area:sel] mt-1.5 sm:mt-0" value="{{ ep.id }}" onchange="updateBulkBar()" aria-label="Select episode {{ ep.number }}">
 
         <button onclick="setEpisodeMonitored({{ ep.id }}, {{ ep.monitored|yesno:'false,true' }})"
@@ -204,17 +234,18 @@
         </span>
 
         {% if ep.still %}
-        <img src="{{ ep.still }}" alt="" loading="lazy" class="w-16 h-10 rounded object-cover flex-shrink-0 hidden sm:block bg-surface-800">
+        <img src="{{ ep.still }}" alt="" loading="lazy" class="ep-still w-16 h-10 rounded object-cover flex-shrink-0 hidden sm:block bg-surface-800">
         {% else %}
-        <div class="w-16 h-10 rounded bg-surface-800 flex-shrink-0 hidden sm:block"></div>
+        <div class="ep-still w-16 h-10 rounded bg-surface-800 flex-shrink-0 hidden sm:block"></div>
         {% endif %}
 
         <div class="[grid-area:info] flex-1 min-w-0">
-          <p class="text-sm font-medium leading-snug line-clamp-2 sm:line-clamp-1 break-words {% if ep.state == 'downloaded' %}text-gray-400{% else %}text-gray-200{% endif %}" title="{{ ep.overview }}">{{ ep.title }}</p>
+          <p class="ep-title text-sm font-medium leading-snug line-clamp-2 sm:line-clamp-1 break-words {% if ep.state == 'downloaded' %}text-gray-400{% else %}text-gray-200{% endif %}" title="{{ ep.overview }}">{{ ep.title }}</p>
           <div class="flex flex-wrap items-center gap-x-2 gap-y-0 mt-0.5 text-xs text-gray-600">
             {% if ep.air %}<span>{{ ep.air|date:"M j, Y" }} <span class="text-gray-700">{{ ep.air|date:"g:i A" }}</span></span>{% else %}<span>TBA</span>{% endif %}
             {% if ep.runtime %}<span>· {{ ep.runtime }}m</span>{% endif %}
             {% if ep.has_file %}<span class="text-green-600/90">· {{ ep.quality }} · {{ ep.size }}</span>{% endif %}
+            <span data-watched-pill class="text-gray-300 font-medium{% if not ep.watched %} hidden{% endif %}">· <i class="fa-solid fa-eye text-[10px]"></i> Watched</span>
           </div>
           {% if ep.queue %}
           <div class="mt-1.5 flex items-center gap-2" id="ep-prog-{{ ep.id }}">
@@ -239,8 +270,17 @@
         </span>
 
         {# Phones: a row of labelled buttons under the title. sm+: icon buttons on hover. #}
-        {% if ep.state != 'downloading' and ep.state != 'tba' or ep.has_file and ep.file_id %}
-        <div class="[grid-area:acts] flex-shrink-0 flex items-center gap-1.5 sm:gap-1">
+        {% if ep.state != 'downloading' and ep.state != 'tba' or ep.has_file or ep.in_plex %}
+        <div class="[grid-area:acts] flex-shrink-0 flex flex-wrap items-center gap-1.5 sm:gap-1">
+          {% if ep.has_file or ep.in_plex %}
+          {# Written to Plex, which keeps the record — disabled until Plex has scanned the file #}
+          <button onclick="toggleWatched(this)" data-watch-btn {% if not ep.in_plex %}disabled{% endif %}
+                  title="{% if not ep.in_plex %}Not in Plex yet{% elif ep.watched %}Mark unwatched{% else %}Mark watched{% endif %}"
+                  aria-label="{% if not ep.in_plex %}Not in Plex yet{% elif ep.watched %}Mark unwatched{% else %}Mark watched{% endif %}"
+                  class="ep-act hover:bg-brand-600/40 text-gray-400 sm:text-gray-500 hover:text-brand-300">
+            <i class="fa-solid {% if ep.watched %}fa-eye-slash{% else %}fa-eye{% endif %} text-xs"></i><span class="sm:hidden" data-watch-text>{% if not ep.in_plex %}Not in Plex yet{% elif ep.watched %}Mark unwatched{% else %}Mark watched{% endif %}</span>
+          </button>
+          {% endif %}
           {% if ep.state != 'downloading' and ep.state != 'tba' %}
           <button onclick="downloadEpisodes([{{ ep.id }}], this)"
                   title="{% if ep.has_file %}Search for an upgrade{% else %}Download — Sonarr searches automatically{% endif %}"
@@ -286,6 +326,8 @@
   <button onclick="bulk('download')" class="px-3 py-2 sm:py-1.5 min-h-[36px] sm:min-h-0 justify-center bg-brand-600 hover:bg-brand-500 text-white rounded-lg text-xs font-medium"><i class="fa-solid fa-download mr-1"></i>Download</button>
   <button onclick="bulk('monitor')" class="px-3 py-2 sm:py-1.5 min-h-[36px] sm:min-h-0 justify-center bg-surface-700 hover:bg-surface-600 text-gray-200 rounded-lg text-xs font-medium"><i class="fa-solid fa-bookmark mr-1"></i>Monitor</button>
   <button onclick="bulk('unmonitor')" class="px-3 py-2 sm:py-1.5 min-h-[36px] sm:min-h-0 justify-center bg-surface-700 hover:bg-surface-600 text-gray-200 rounded-lg text-xs font-medium"><i class="fa-regular fa-bookmark mr-1"></i>Unmonitor</button>
+  <button onclick="bulk('watched')" class="px-3 py-2 sm:py-1.5 min-h-[36px] sm:min-h-0 justify-center bg-surface-700 hover:bg-surface-600 text-gray-200 rounded-lg text-xs font-medium"><i class="fa-solid fa-eye mr-1"></i>Mark watched</button>
+  <button onclick="bulk('unwatched')" class="px-3 py-2 sm:py-1.5 min-h-[36px] sm:min-h-0 justify-center bg-surface-700 hover:bg-surface-600 text-gray-200 rounded-lg text-xs font-medium"><i class="fa-solid fa-eye-slash mr-1"></i>Mark unwatched</button>
   <button onclick="clearSelection()" class="px-2 py-2 sm:py-1.5 text-gray-500 hover:text-gray-300 text-xs">Clear</button>
 </div>
 
@@ -429,16 +471,91 @@ async function bulk(action) {
   const ids = selectedIds();
   if (!ids.length) return;
   if (action === 'download') await downloadEpisodes(ids);
+  else if (action === 'watched' || action === 'unwatched') await markWatched(ids, action === 'watched');
   else await act('/shows/episodes/monitor/', { episode_ids: ids, monitored: action === 'monitor' });
   clearSelection();
 }
 
-// ── Live status (download progress / finished imports) ───────────────────────
+// ── Watched (kept in Plex) ────────────────────────────────────────────────────
+function setRowWatched(row, watched, inPlex) {
+  row.dataset.watched = watched ? '1' : '';
+  row.querySelector('[data-watched-pill]').classList.toggle('hidden', !watched);
+  const btn = row.querySelector('[data-watch-btn]');
+  if (!btn) return;
+  if (inPlex !== undefined) btn.disabled = !inPlex;
+  const label = btn.disabled ? 'Not in Plex yet' : watched ? 'Mark unwatched' : 'Mark watched';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  btn.querySelector('i').className = `fa-solid ${watched ? 'fa-eye-slash' : 'fa-eye'} text-xs`;
+  btn.querySelector('[data-watch-text]').textContent = label;
+}
+function updateWatchedCounts() {
+  document.querySelectorAll('[data-season]').forEach(s => {
+    const n = s.querySelectorAll('.ep-row[data-watched="1"]').length;
+    s.querySelector('[data-watched-count]').textContent = n ? ` · ${n} watched` : '';
+  });
+}
+function toggleWatched(btn) {
+  const row = btn.closest('.ep-row');
+  markWatched([Number(row.dataset.ep)], !row.dataset.watched, btn);
+}
+// Rows being written to Plex: a poll that answered before Plex caught up
+// must not undo them (episode id → time they settle)
+const pendingWatch = new Map();
+async function markWatched(ids, watched, btn) {
+  if (btn) btn.disabled = true;
+  ids.forEach(id => pendingWatch.set(String(id), Infinity));
+  const d = await ddPost(`/shows/${SERIES_ID}/watched/`, { episode_ids: ids, watched });
+  ids.forEach(id => pendingWatch.set(String(id), Date.now() + 4000));
+  if (btn) btn.disabled = false;
+  if (!d.ok) return ddToast(d.error || 'Failed', 'error');
+  ddToast(d.message);
+  // Plex skips any it doesn't have yet — the next poll has the final say
+  for (const id of ids) {
+    const row = document.getElementById(`ep-${id}`);
+    const rowBtn = row && row.querySelector('[data-watch-btn]');
+    if (rowBtn && !rowBtn.disabled) setRowWatched(row, watched);
+  }
+  updateWatchedCounts();
+  pollSoon();
+}
+
+// ── Dynamic ───────────────────────────────────────────────────────────────────
+function setDynamic(on, btn) {
+  if (!on) {
+    btn.disabled = true;
+    return act(`/shows/${SERIES_ID}/dynamic/`, { dynamic: false }).then(d => { if (!d.ok) btn.disabled = false; });
+  }
+  // Switching on asks where to start first (the same box as adding a show)
+  openDynamicSetup({
+    seriesId: SERIES_ID, title: '{{ show.title|escapejs }}', confirmLabel: 'Start Dynamic',
+    onConfirm: async (choice) => {
+      const d = await ddPost(`/shows/${SERIES_ID}/dynamic/`, { dynamic: true, ...choice });
+      if (!d.ok) return { ok: false, error: d.error || 'Failed' };
+      ddToast(d.message);
+      setTimeout(() => location.reload(), 700);
+      return { ok: true };
+    },
+  });
+}
+function dynamicText(d) {
+  if (d.pending) return 'On — checking Plex…';
+  if (d.skipped) return `On — waiting: ${d.skipped}`;
+  if (d.last_watched) return `Last watched ${d.last_watched} · ${d.next ? `next ${d.next}` : "you're up to date"}`;
+  return `Starting at ${d.start} · ${d.next ? `getting ${d.next}` : 'nothing to get'}`;
+}
+
+// ── Live status (downloads, finished imports, watched in Plex) ───────────────
+// Every 5 s while something downloads (3 s just after an action), otherwise
+// every 15 s for what's been watched — and only while the page is on screen.
 const initialFiles = new Set([...document.querySelectorAll('[data-has-file="1"]')].map(e => e.dataset.ep));
 const initialQueued = new Set([...document.querySelectorAll('[data-queued="1"]')].map(e => e.dataset.ep));
-let pollTimer = null, fastPolls = 0;
+let pollTimer = null, fastPolls = 0, polling = false;
 function pollSoon() { fastPolls = 6; clearTimeout(pollTimer); pollTimer = setTimeout(poll, 3000); }
 async function poll() {
+  if (polling) return;
+  polling = true;
+  clearTimeout(pollTimer);
   try {
     const r = await fetch(`/shows/${SERIES_ID}/status/`);
     const d = await r.json();
@@ -447,19 +564,37 @@ async function poll() {
       const files = new Set(d.has_file.map(String));
       const changed = [...queued].some(id => !initialQueued.has(id)) || [...initialQueued].some(id => !queued.has(id))
                    || [...files].some(id => !initialFiles.has(id));
-      if (changed) { location.reload(); return; }
+      if (changed) {
+        // Reload only when the user is waiting on it (an action, or downloads
+        // already running when the page opened) — otherwise offer it
+        if (fastPolls > 0 || initialQueued.size) { location.reload(); return; }
+        document.getElementById('refreshPill').classList.remove('hidden');
+      }
       for (const [id, q] of Object.entries(d.queue)) {
         const row = document.getElementById(`ep-prog-${id}`);
         if (!row) continue;
         row.querySelector('[data-bar]').style.width = `${q.progress}%`;
         row.querySelector('[data-label]').textContent = `${q.label} · ${q.progress}%`;
       }
+      // Empty lists when Plex didn't answer mean "don't know", not "unwatched"
+      if (d.plex_ok) {
+        const watched = new Set(d.watched.map(String)), inPlex = new Set(d.in_plex.map(String));
+        const now = Date.now();
+        document.querySelectorAll('.ep-row').forEach(row => {
+          if ((pendingWatch.get(row.dataset.ep) || 0) > now) return;
+          setRowWatched(row, watched.has(row.dataset.ep), inPlex.has(row.dataset.ep));
+        });
+        updateWatchedCounts();
+      }
+      if (d.dynamic) document.getElementById('dynamicLine').textContent = dynamicText(d.dynamic);
     }
-  } catch (e) { /* transient */ }
-  const active = initialQueued.size > 0 || fastPolls > 0;
+  } catch (e) { /* transient */ } finally { polling = false; }
   if (fastPolls > 0) fastPolls--;
-  if (active) pollTimer = setTimeout(poll, fastPolls > 0 ? 3000 : 5000);
+  if (!document.hidden) pollTimer = setTimeout(poll, fastPolls > 0 ? 3000 : initialQueued.size ? 5000 : 15000);
 }
-if (initialQueued.size) pollTimer = setTimeout(poll, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+// Plex was slow when the page was built: fetch the watched marks straight away
+const PLEX_PENDING = {{ show.plex_pending|yesno:'true,false' }};
+pollTimer = setTimeout(poll, PLEX_PENDING ? 300 : initialQueued.size ? 5000 : 15000);
 </script>
 {% endblock %}

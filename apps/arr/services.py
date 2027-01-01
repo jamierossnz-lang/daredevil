@@ -346,12 +346,13 @@ def wait_for_episodes(series_id, timeout=30):
 
 
 def add_series(*, tvdb_id=None, tmdb_id=None, quality_profile_id=None, root_folder=None, monitor=None,
-               series_type=None, season_folder=None, search=None, tags=None, path=None):
+               series_type=None, season_folder=None, search=None, tags=None, path=None, monitor_new_items=None):
     """
     Add a show to Sonarr. Idempotent: returns (series, created) and hands
     back the existing series untouched if it's already in the library.
     Accepts a TVDB id (from Sonarr's own search) or a TMDB id (every other
     entry point in the app is TMDB-based — Sonarr resolves it itself).
+    monitor_new_items ('all'/'none') overrides what follows from `monitor`.
     """
     if not tvdb_id and not tmdb_id:
         raise ArrError('No show id given')
@@ -380,7 +381,7 @@ def add_series(*, tvdb_id=None, tmdb_id=None, quality_profile_id=None, root_fold
         'seriesType': series_type or svc.series_type or 'standard',
         'monitored': monitor != 'none',
         # "Add to Library" (none) stays library-only — new seasons aren't monitored either
-        'monitorNewItems': 'none' if monitor == 'none' else 'all',
+        'monitorNewItems': monitor_new_items or ('none' if monitor == 'none' else 'all'),
         'tags': list(tags or []),
         'addOptions': {
             'monitor': monitor,

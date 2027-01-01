@@ -12,7 +12,8 @@ from django.contrib.auth.views import redirect_to_login
 # the normal case), the Sonarr/Radarr webhook receiver, which authenticates
 # with its own per-app secret in the URL, and the calendar feed, likewise
 # (calendar apps can't log in).
-EXEMPT_PREFIXES = ('/accounts/', '/admin/', '/static/', '/arr/webhook/', '/calendar/feed/')
+# Plex's webhook (/plex/hook/<secret>/) likewise has its own secret in the URL.
+EXEMPT_PREFIXES = ('/accounts/', '/admin/', '/static/', '/arr/webhook/', '/calendar/feed/', '/plex/hook/')
 
 
 class LoginRequiredMiddleware:

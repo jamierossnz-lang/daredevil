@@ -135,3 +135,53 @@ class ArrService(models.Model):
             if local_path == local or local_path.startswith(local + '/'):
                 return remote + local_path[len(local):]
         return local_path
+
+
+class DynamicShow(models.Model):
+    """
+    A Sonarr series in Dynamic mode (apps.arr.dynamic): the three episodes
+    after the last one watched in Plex are kept downloaded. No row: not
+    Dynamic.
+
+    start is the first episode to watch, chosen when Dynamic was switched on:
+    the pilot (only it is fetched until it's been watched), the one after the
+    episode last watched in Plex, or one picked by hand (it and the two after
+    it are fetched straight away). mark is the furthest episode watched since
+    then, so the window doesn't slide back when a watched episode's file is
+    deleted and Plex forgets it.
+    """
+
+    class Mode(models.TextChoices):
+        PILOT = 'pilot', 'From the pilot'
+        EXISTING = 'existing', 'From where I am in Plex'
+        MANUAL = 'manual', 'From a chosen episode'
+
+    series_id = models.PositiveIntegerField(unique=True)
+    title = models.CharField(max_length=500, blank=True)
+    mode = models.CharField(max_length=10, choices=Mode.choices, default=Mode.MANUAL)
+    start_season = models.PositiveIntegerField(default=1)
+    start_episode = models.PositiveIntegerField(default=1)
+    mark_season = models.PositiveIntegerField(null=True, blank=True)
+    mark_episode = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['title']
+
+    def __str__(self):
+        return self.title or f'Series {self.series_id}'
+
+    @property
+    def start(self):
+        return (self.start_season, self.start_episode)
+
+    @property
+    def mark(self):
+        if self.mark_season is None or self.mark_episode is None:
+            return None
+        return (self.mark_season, self.mark_episode)
+
+    @property
+    def initial(self):
+        """Episodes fetched before anything from the start has been watched."""
+        return 1 if self.mode == self.Mode.PILOT else 3

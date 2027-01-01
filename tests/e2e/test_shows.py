@@ -8,12 +8,13 @@ from data import RELEASES
 
 
 def library(page):
-    """[{id, name, status, monitored, favourite, files, wanted}] from the TV Shows page."""
+    """[{id, name, status, monitored, favourite, dynamic, files, wanted}] from the TV Shows page."""
     open_page(page, '/shows/')
     return page.eval_on_selector_all('#posterGrid > [data-id]', '''cards => cards.map(c => {
         const [files, wanted] = (c.innerText.match(/(\\d+)\\/(\\d+)/) || [0, 0, 0]).slice(1).map(Number);
         return {id: Number(c.dataset.id), name: c.dataset.name, status: c.dataset.status,
-                monitored: c.dataset.monitored === '1', favourite: c.dataset.favourite === '1', files, wanted};
+                monitored: c.dataset.monitored === '1', favourite: c.dataset.favourite === '1',
+                dynamic: c.dataset.dynamic === '1', files, wanted};
     })''')
 
 
@@ -75,12 +76,23 @@ def test_search_box_filters_the_library(page, shows):
     ('continuing', lambda s: s['status'] == 'continuing'),
     ('unmonitored', lambda s: not s['monitored']),
     ('favourite', lambda s: s['favourite']),
+    ('dynamic', lambda s: s['dynamic']),
 ])
 def test_status_filter(page, shows, status, check):
     open_page(page, '/shows/')
     page.select_option('#filterStatus', status)
     visible = set(page.eval_on_selector_all('#posterGrid > [data-id]', 'cs => cs.filter(c => c.offsetParent).map(c => Number(c.dataset.id))'))
     assert visible == {s['id'] for s in shows if check(s)}
+
+
+def test_dynamic_filter_is_the_shows_with_dynamic_on(page, shows):
+    """The filter goes by the same record as each show's own page (its status poll)."""
+    on = {s['id'] for s in shows if api_get(page, f'/shows/{s["id"]}/status/').get('dynamic')}
+    assert {s['id'] for s in shows if s['dynamic']} == on
+    open_page(page, '/shows/?status=dynamic')   # a link straight to the filter
+    expect(page.locator('#filterStatus')).to_have_value('dynamic')
+    visible = set(page.eval_on_selector_all('#posterGrid > [data-id]', 'cs => cs.filter(c => c.offsetParent).map(c => Number(c.dataset.id))'))
+    assert visible == on
 
 
 def test_library_tabs(page, shows):
@@ -311,6 +323,127 @@ def test_unknown_tmdb_link_offers_a_search(page):
     assert '/shows/search/?tmdb=999999999' in page.url
 
 
+# ── Watched (Plex) and Dynamic ────────────────────────────────────────────────
+
+def test_status_poll_reports_what_plex_has_watched(page, show):
+    status = api_get(page, f'/shows/{show["id"]}/status/')
+    assert status['ok'] and isinstance(status['plex_ok'], bool)
+    assert set(status['watched']) <= set(status['in_plex'])
+
+
+def test_mark_an_episode_watched_or_unwatched(page, show):
+    """Intercepted — Plex isn't changed."""
+    open_page(page, f'/shows/{show["id"]}/')
+    buttons = page.locator('.ep-row [data-watch-btn]:not([disabled])')
+    if not buttons.count():
+        pytest.skip("Plex has none of this show's episodes")
+    open_season_of(page, buttons)
+    button = page.locator('.ep-row:visible [data-watch-btn]:not([disabled])').first
+    ep_id, was = button.evaluate('b => [Number(b.closest(".ep-row").dataset.ep), !!b.closest(".ep-row").dataset.watched]')
+    caught = intercept(page, f'**/shows/{show["id"]}/watched/', {'ok': True, 'message': 'Marked 1 episode in Plex'})
+    button.click()
+    expect(toast(page, 'Marked 1 episode in Plex')).to_be_visible()
+    assert caught.last()['json'] == {'episode_ids': [ep_id], 'watched': not was}
+    assert page.locator(f'#ep-{ep_id}').get_attribute('data-watched') == ('' if was else '1')
+
+
+def test_select_episodes_then_mark_them_watched(page, show):
+    open_page(page, f'/shows/{show["id"]}/')
+    boxes = page.locator('.ep-select:visible')
+    if boxes.count() < 2:
+        pytest.skip('needs two episodes')
+    ids = [int(boxes.nth(i).get_attribute('value')) for i in range(2)]
+    boxes.nth(0).check()
+    boxes.nth(1).check()
+    caught = intercept(page, f'**/shows/{show["id"]}/watched/', {'ok': True, 'message': 'Marked 2 episodes watched in Plex'})
+    page.locator('#bulkBar').get_by_role('button', name='Mark watched').click()
+    expect(page.locator('#bulkBar')).to_be_hidden()
+    assert caught.last()['json'] == {'episode_ids': ids, 'watched': True}
+
+
+def dynamic_options():
+    """What /shows/dynamic/options/ answers: S01E01 and S01E04 watched, S01E04 most recently."""
+    eps = [{'season': s, 'episode': e, 'title': f'Episode {e}', 'id': f'{s:012d}{e:012d}',
+            'watched': (s, e) in ((1, 1), (1, 4)), 'last_viewed': {(1, 1): 1700000000, (1, 4): 1760000000}.get((s, e))}
+           for s, n in ((1, 6), (2, 3)) for e in range(1, n + 1)]
+    return {'ok': True, 'title': 'E2E Show', 'account': {'ok': True, 'error': ''}, 'seasons': [1, 2], 'episodes': eps,
+            'latest': eps[3], 'existing_start': [1, 5]}
+
+
+DYNAMIC_OPTIONS = r'^.*/shows/dynamic/options/\?.*'
+
+
+def dynamic_box(page):
+    return page.locator('[x-data="dynamicSetup()"]')
+
+
+def open_dynamic_box(page, show):
+    """The show page's Dynamic switch, off → the Dynamic box (skips a show that's already Dynamic)."""
+    open_page(page, f'/shows/{show["id"]}/')
+    switch = page.locator('#dynamicSwitch')
+    if switch.get_attribute('aria-checked') == 'true':
+        pytest.skip('this show is Dynamic already')
+    intercept(page, DYNAMIC_OPTIONS, dynamic_options())
+    switch.click()
+    box = dynamic_box(page)
+    expect(box.get_by_text('E2E Show')).to_be_visible()
+    return box
+
+
+def test_dynamic_switch_off(page, shows):
+    """Intercepted — switching off sends just that."""
+    target = next((s for s in shows if api_get(page, f'/shows/{s["id"]}/status/').get('dynamic')), None)
+    if not target:
+        pytest.skip('no show is Dynamic')
+    open_page(page, f'/shows/{target["id"]}/')
+    switch = page.locator('#dynamicSwitch')
+    expect(switch).to_be_visible()
+    if switch.get_attribute('aria-checked') != 'true':
+        pytest.skip('this show is not Dynamic')
+    caught = intercept(page, f'**/shows/{target["id"]}/dynamic/', {'ok': True, 'message': 'Dynamic is off'})
+    with page.expect_navigation():
+        switch.click()
+    assert caught.last()['json'] == {'dynamic': False}
+
+
+def test_dynamic_from_where_i_am_in_plex(page, show):
+    """Intercepted. The box offers the most recently watched (S01E04) and starts after it."""
+    box = open_dynamic_box(page, show)
+    expect(box.get_by_text(re.compile('Last watched S01E04'))).to_be_visible()
+    expect(box.get_by_text(re.compile('downloads S01E05–S02E01'))).to_be_visible()   # on into season 2
+    caught = intercept(page, f'**/shows/{show["id"]}/dynamic/', {'ok': True, 'message': 'Dynamic is on'})
+    with page.expect_navigation():
+        box.get_by_role('button', name='Start Dynamic').click()
+    sent = caught.last()['json']
+    assert (sent['dynamic'], sent['mode'], sent['start'], sent['reset'], sent['reset_ids']) == (True, 'existing', [1, 5], False, [])
+
+
+def test_dynamic_asks_before_marking_later_episodes_unwatched(page, show):
+    """Intercepted. Starting at S01E01, Plex has S01E01 and S01E04 as watched — the user decides."""
+    box = open_dynamic_box(page, show)
+    box.get_by_text('Choose where to start').click()
+    box.get_by_label('Season', exact=True).select_option('1')
+    box.get_by_label('Episode', exact=True).select_option('1')
+    start = box.get_by_role('button', name='Start Dynamic')
+    expect(box.get_by_text(re.compile('2 episodes from S01E01 on marked as watched: S01E01, S01E04'))).to_be_visible()
+    expect(start).to_be_disabled()
+    box.get_by_text(re.compile('^Mark them unwatched')).click()
+    caught = intercept(page, f'**/shows/{show["id"]}/dynamic/', {'ok': True, 'message': 'Dynamic is on'})
+    with page.expect_navigation():
+        start.click()
+    sent = caught.last()['json']
+    assert (sent['mode'], sent['start'], sent['reset']) == ('manual', [1, 1], True)
+    assert sent['reset_ids'] == [f'{1:012d}{1:012d}', f'{1:012d}{4:012d}']
+
+
+def test_dynamic_box_cancel_sends_nothing(page, show):
+    box = open_dynamic_box(page, show)
+    caught = intercept(page, f'**/shows/{show["id"]}/dynamic/')
+    box.locator('button', has_text='Cancel').click()
+    expect(box.get_by_text('E2E Show')).to_be_hidden()
+    assert not caught
+
+
 # ── Finding and adding a show ─────────────────────────────────────────────────
 
 def test_search_sonarr_for_a_show(page):
@@ -325,14 +458,36 @@ def test_add_dialog_offers_three_ways_to_add(page):
     open_page(page, '/shows/search/?q=breaking bad')
     page.locator('#results [onclick="addFromCard(this)"]').first.click()
     modal = page.locator('[x-data="arrAddModal()"]')
-    for name in ('Add to Library', 'Add & pick release', 'Add to Plex'):
-        expect(modal.get_by_role('button', name=re.compile(re.escape(name)))).to_be_visible()
+    for name in ('Add to Library', 'Add & pick release', 'Add to Plex', 'Add to Plex — Dynamic'):
+        expect(modal.get_by_role('button', name=re.compile(rf'^{re.escape(name)}(?! —)'))).to_be_visible()
     expect(modal.locator('select[x-model="form.quality_profile_id"] option').first).to_be_attached()
     caught = intercept(page, '**/shows/add/', {'status': 'added', 'id': 1, 'title': 'X', 'url': '/shows/1/', 'seasons': [1]})
     modal.get_by_role('button', name=re.compile('Add to Library')).click()
     sent = caught.last()['json']
     assert sent['monitor'] == 'none' and sent['search'] is False and (sent.get('tvdb_id') or sent.get('tmdb_id'))
+    assert 'dynamic' not in sent
     expect(page.get_by_text('not monitored, nothing will download')).to_be_visible()
+
+
+def test_add_a_show_as_dynamic_from_the_pilot(page):
+    """Intercepted. Its own button, then the Dynamic box: from the pilot, but keeping the later watched ones."""
+    open_page(page, '/shows/search/?q=breaking bad')
+    page.locator('#results [onclick="addFromCard(this)"]').first.click()
+    modal = page.locator('[x-data="arrAddModal()"]')
+    intercept(page, DYNAMIC_OPTIONS, dynamic_options())
+    modal.get_by_role('button', name=re.compile('Add to Plex — Dynamic')).click()
+    box = dynamic_box(page)
+    expect(box.get_by_text('E2E Show')).to_be_visible()
+    box.get_by_text('From the pilot').click()
+    expect(box.get_by_text(re.compile('Downloads S01E01. Once')).first).to_be_visible()
+    box.get_by_text(re.compile('^Keep them watched')).click()
+    caught = intercept(page, '**/shows/add/', {'status': 'added', 'id': 1, 'title': 'X', 'url': '/shows/1/', 'seasons': [1]})
+    box.get_by_role('button', name='Add & start Dynamic').click()
+    sent = caught.last()['json']
+    # Keeping S01E01/S01E04 watched carries on after S01E04: a start of S01E05, 3 at a time
+    assert (sent['monitor'], sent['search']) == ('none', False)
+    assert (sent['dynamic']['mode'], sent['dynamic']['start'], sent['dynamic']['reset']) == ('manual', [1, 5], False)
+    expect(page.get_by_text(re.compile('Dynamic: carries on after S01E04'))).to_be_visible()
 
 
 @pytest.mark.changes
