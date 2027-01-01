@@ -5,11 +5,13 @@ from django.contrib.auth.views import redirect_to_login
 # network otherwise has full unauthenticated control (queue/delete media,
 # touch qBittorrent/Prowlarr/Sonarr/Radarr settings, etc.), which matters once
 # it's exposed beyond the LAN. Everything requires a login except: allauth's
-# own login/logout/password-reset views, Django admin (has its own auth),
-# static files (defensive — WhiteNoise already serves these before this
-# middleware runs in the normal case), the Sonarr/Radarr webhook receiver,
-# which authenticates with its own per-app secret in the URL, and the
-# calendar feed, likewise (calendar apps can't log in).
+# own login/logout/password-reset views, Django admin (every admin page needs
+# a staff login, and its login page hands over to allauth's, with the same
+# failed-login limit and passkeys — see config/urls.py), static files
+# (defensive — WhiteNoise already serves these before this middleware runs in
+# the normal case), the Sonarr/Radarr webhook receiver, which authenticates
+# with its own per-app secret in the URL, and the calendar feed, likewise
+# (calendar apps can't log in).
 EXEMPT_PREFIXES = ('/accounts/', '/admin/', '/static/', '/arr/webhook/', '/calendar/feed/')
 
 

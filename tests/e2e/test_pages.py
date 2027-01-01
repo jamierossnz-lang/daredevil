@@ -75,6 +75,12 @@ def test_signed_out_api_calls_are_refused(anon):
         assert resp.status == 302 and '/accounts/login/' in resp.headers['location'], path
 
 
+def test_admin_login_goes_through_allauth(anon):
+    # Django admin's own login form has no failed-login limit and no passkeys
+    resp = anon.request.get(url('/admin/login/'), max_redirects=0)
+    assert resp.status == 302 and '/accounts/login/' in resp.headers['location']
+
+
 def test_webhook_rejects_a_wrong_secret(anon):
     resp = anon.request.post(url('/arr/webhook/sonarr/not-the-secret/'), data='{"eventType": "Test"}',
                              headers={'Content-Type': 'application/json'})

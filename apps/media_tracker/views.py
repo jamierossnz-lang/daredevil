@@ -326,8 +326,7 @@ def app_settings_save(request):
         if restart:
             needs_restart.append(key)
         elif attr:
-            setattr(s, attr, val)
-            live[key] = val
+            live[key] = (attr, val)
 
     if 'TMDB_API_KEY' in data:
         _set('TMDB_API_KEY', data['TMDB_API_KEY'].strip(), attr='TMDB_API_KEY')
@@ -360,7 +359,14 @@ def app_settings_save(request):
     if 'PGID' in data:
         _set('PGID', str(data['PGID']).strip(), attr='PGID')
 
-    env_file.update(env_updates)
+    try:
+        env_file.update(env_updates)
+    except env_file.NotSaved as e:
+        return JsonResponse({'ok': False, 'error': str(e)}, status=400)
+
+    # Only once .env has taken the save, so a refused one changes nothing
+    for attr, val in live.values():
+        setattr(s, attr, val)
 
     return JsonResponse({
         'ok': True,

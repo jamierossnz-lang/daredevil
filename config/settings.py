@@ -92,6 +92,14 @@ LOGIN_URL = 'account_login'
 LOGIN_REDIRECT_URL = '/'
 LOGOUT_REDIRECT_URL = '/'
 
+# allauth limits failed logins per client address. Through the Cloudflare
+# tunnel every visitor reaches gunicorn from the cloudflared container, so
+# they all shared one limit, and anyone could use it up to lock the owner
+# out. Cloudflare adds the address that connected to it last in
+# X-Forwarded-For, so count by that; a request without the header (the LAN)
+# still counts by its own address.
+ALLAUTH_TRUSTED_PROXY_COUNT = 1
+
 # Long-lived, sliding session — this is a personal always-trusted device, not
 # a shared/public terminal, so re-prompting for a password every couple of
 # weeks would just be friction. Extends on every request, so it only expires

@@ -599,6 +599,13 @@ DD_BASE=http://localhost:8000 DD_USERNAME=you DD_PASSWORD=… .venv-e2e/bin/pyte
 
 They use your real Sonarr, Radarr, Prowlarr, qBittorrent and Plex. Reading is real; anything destructive (deleting, removing, grabbing, swiping, clearing) is caught in the browser — the test checks the request the page sends and answers it itself. The few real changes (a favourite, a monitoring switch, re-saving settings, adding a throwaway show and movie) are marked `changes` and put back before each test ends; leave them out with `-m "not changes"`.
 
+`config/test_env_file.py` checks what App Settings may write to `.env`, and that python-dotenv and Docker Compose read every saved value back unchanged. It works on a throwaway `.env` and needs no running services (the Compose check runs where the `docker` CLI is installed):
+
+```bash
+python manage.py test config                              # bare metal
+docker compose exec web python manage.py test config      # in the running container
+```
+
 ---
 
 ## Updating

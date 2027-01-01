@@ -695,7 +695,10 @@ def prowlarr_flaresolverr(request):
         from config import env_file
         url = (_body(request).get('url') or '').strip().rstrip('/')
         if url:
-            env_file.update({'FLARESOLVERR_URL': url})
+            try:
+                env_file.update({'FLARESOLVERR_URL': url})
+            except env_file.NotSaved as e:
+                return _err(e)
         try:
             ensure_flaresolverr(url or None)
         except ArrError as e:

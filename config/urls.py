@@ -1,5 +1,12 @@
+from allauth.account.decorators import secure_admin_login
 from django.contrib import admin
 from django.urls import path, include
+
+# Django admin's own login form skips allauth, so it had no failed-login
+# limit and no passkey step, and it's reachable from the internet through
+# the tunnel. This sends it to allauth's login instead; signed-in users
+# who aren't staff get a 403.
+admin.site.login = secure_admin_login(admin.site.login)
 
 urlpatterns = [
     path('admin/', admin.site.urls),

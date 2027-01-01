@@ -160,12 +160,15 @@ def connection_save(request):
     except (TypeError, ValueError):
         return JsonResponse({'error': 'Port must be a number'}, status=400)
 
-    env_file.update({
-        'QBITTORRENT_HOST':     host,
-        'QBITTORRENT_PORT':     str(port),
-        'QBITTORRENT_USERNAME': username,
-        'QBITTORRENT_PASSWORD': password,
-    })
+    try:
+        env_file.update({
+            'QBITTORRENT_HOST':     host,
+            'QBITTORRENT_PORT':     str(port),
+            'QBITTORRENT_USERNAME': username,
+            'QBITTORRENT_PASSWORD': password,
+        })
+    except env_file.NotSaved as e:
+        return JsonResponse({'error': str(e)}, status=400)
 
     # The live download queue backs off after failed logins (see
     # apps.arr.queue._qbt_torrents) — retry straight away with the new details.
