@@ -27,6 +27,7 @@ class Command(BaseCommand):
             ('Keep pages fast',                         'warm_caches',                 every10m),
             ('Check storage usage',                     'check_storage',               every6h),
             ('Blocklist fake downloads',                'remove_malware_downloads',    every5m),
+            ('Notice Plex deletions',                   'notice_plex_deletions',       every5m),
             # Plex's webhook only says when an episode is finished — not when
             # one is marked watched or unwatched by hand, so check each minute
             ('Sync dynamic shows',                      'sync_dynamic_shows',          every1m),

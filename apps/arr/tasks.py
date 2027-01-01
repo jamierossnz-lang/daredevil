@@ -91,6 +91,24 @@ def remove_malware_downloads():
     return f'blocklisted {len(removed)}: {", ".join(removed)}' if removed else 'nothing to remove'
 
 
+@shared_task(name='notice_plex_deletions')
+def notice_plex_deletions():
+    """Every 5 minutes: have Sonarr/Radarr rescan shows and movies deleted in
+    Plex, rather than count their files until their own 12-hourly scan."""
+    from .deletions import notice
+
+    result = notice()
+    if result.get('skipped'):
+        return result['skipped']
+    if result.get('first'):
+        return 'first look at the Plex libraries, nothing to compare with yet'
+    rescanned, samples = result['rescanned'], result['samples']
+    if not rescanned:
+        return 'nothing deleted'
+    done = f'rescanned {len(rescanned)}: {", ".join(rescanned)}'
+    return f'{done}; deleted {len(samples)} sample clip{"s" if len(samples) != 1 else ""}' if samples else done
+
+
 # Dynamic shows (apps.arr.dynamic). Neither keeps a result: the minute check
 # would bury every other task under Settings → Background Tasks → Recent.
 # The grabs they lead to show up in the Activity log, from Sonarr's webhook.

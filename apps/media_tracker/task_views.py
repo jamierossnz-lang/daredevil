@@ -27,6 +27,12 @@ TASK_REGISTRY = {
         'icon': 'fa-shield-virus',
         'color': 'red',
     },
+    'notice_plex_deletions': {
+        'label': 'Notice Plex Deletions',
+        'description': 'Have Sonarr/Radarr rescan shows and movies deleted in Plex, so they stop counting the files straight away instead of at their next 12-hourly scan.',
+        'icon': 'fa-trash-can',
+        'color': 'brand',
+    },
     'rebuild_for_you': {
         'label': 'For You: Rebuild Deck',
         'description': "The nightly For You job: reads what you've watched in Plex, follows TMDB's recommendations for what you liked, adds hidden gems and trending picks that fit, and picks a varied deck of the size set on the For You tab.",
